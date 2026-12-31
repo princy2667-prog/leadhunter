@@ -89,8 +89,20 @@ counts as *Social page only* and a JustDial/Practo/IndiaMART listing as *Directo
 no website and not audited. Sites on free builder subdomains (business.site, wixsite.com, grexa.site, blogspot...)
 are *Free builder site*, flagged as an upgrade opportunity. Lists live in `src/domain/site.rs`.
 
+**Broken websites.** When a site won't load in the browser, a plain request checks why: domain gone or expired,
+no server, invalid HTTPS certificate, server error, missing home page (404), or no answer at all. Pages that load but
+are a parking / "for sale", hosting-suspended or "coming soon" / default server page count as broken too. A site
+that is only slow is audited from the plain request instead of being called broken.
+
+**Google Maps status.** Permanently closed businesses score 0 and are left off the call list; temporarily closed
+ones lose 25 points; a listing with no opening hours gains 5 (an incomplete listing is an easy opener).
+
+**Emails.** Home, contact and (when still nothing is found) About pages are read, including emails hidden by
+Cloudflare, written as `name [at] site [dot] com`, or as HTML entities. Theme placeholders like
+`your-email@...` are dropped.
+
 **Score (0-100).** Every lead gets points with a reason for each, shown in the dashboard and the Excel file:
-need (no website +40, social page only +40, directory only +35, broken site +35, free builder +25, site problems up
+need (no website +40, social page only +40, directory only +35, broken site +35 (+20 if it only didn't answer), free builder +25, site problems up
 to +30 weighted by how much they matter, no Meta Pixel +5), fit (reviews up to +15, rating ≥4 +5, mobile number +10,
 company number +5, email +5) and penalties (no phone −15, rating under 3.5 −5, 1000+ reviews −20, a site listing
 several branches −15). **Hot** is 65+, **Warm** 45-64, **Cold** below 45. When the rules change, saved leads are

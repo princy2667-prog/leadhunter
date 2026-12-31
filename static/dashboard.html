@@ -39,6 +39,7 @@
   th { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; white-space:nowrap; }
   td small { color:var(--muted); display:block; }
   td.num { font-variant-numeric:tabular-nums; }
+  small.bad { color:var(--hot); }
   .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap; }
   .hot { background:var(--hot-bg); color:var(--hot); } .warm { background:var(--warm-bg); color:var(--warm); } .cold { background:var(--cold-bg); color:var(--cold); }
   .yes { background:#dcfce7; color:var(--ok); } .no { background:var(--cold-bg); color:var(--cold); }
@@ -314,6 +315,8 @@ function websiteCell(l) {
   if (!l.website) return '<span class="badge no">No website</span>';
   const link = `<a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${esc(hostOf(l.website))}</a>`;
   if (!realSite(l)) return `<span class="badge no">${SITE[l.site_kind]}</span><small>${link}</small>`;
+  const broken = l.website_improvements.find(i => /^Website (is |shows |did not)/.test(i));
+  if (broken) return `${link}<small class="bad">${esc(broken.replace(/^Website /, ''))}</small>`;
   const n = l.website_improvements.length;
   return `${link}<small>${l.site_kind === 'free_builder' ? 'Free builder · ' : ''}${n} issue${n === 1 ? '' : 's'}</small>`;
 }
@@ -433,8 +436,10 @@ function contactCell(l) {
     ${l.email ? `${esc(l.email.address)}<small>${l.email.kind === 'work' ? 'Work email' : 'Gmail/Personal'}</small>` : ''}`;
 }
 
+const CLOSED = { permanently_closed: 'Permanently closed', temporarily_closed: 'Temporarily closed' };
 function businessCell(l) {
-  return `<b>${esc(l.name)}</b><small>${esc(l.category || '')}${l.rating ? ` · ${l.rating}★ (${l.review_count ?? 0})` : ''}</small>`;
+  const closed = CLOSED[l.business_status] ? ` <span class="badge cold">${CLOSED[l.business_status]}</span>` : '';
+  return `<b>${esc(l.name)}</b>${closed}<small>${esc(l.category || '')}${l.rating ? ` · ${l.rating}★ (${l.review_count ?? 0})` : ''}</small>`;
 }
 
 function actionButtons(l) {
@@ -543,7 +548,7 @@ async function showDetail(id) {
   if (!l) return;
   $('#detailBody').innerHTML = `
     <h3>${esc(l.name)}</h3>
-    <div>${esc(l.category || '')} · ${scoreBadge(l)} · ${SITE[l.site_kind]}${l.assigned_name ? ` · worked by ${esc(l.assigned_name)}` : ''}</div>
+    <div>${esc(l.category || '')} · ${scoreBadge(l)} · ${SITE[l.site_kind]}${CLOSED[l.business_status] ? ` · <b>${CLOSED[l.business_status]}</b>` : ''}${l.has_hours === false ? ' · no hours on Google' : ''}${l.assigned_name ? ` · worked by ${esc(l.assigned_name)}` : ''}</div>
     <p>${esc(l.address || '')}<br>${esc(l.phone || 'No phone')} ${l.phone ? `(${PHONE[l.phone_kind]})` : ''}<br>
        ${l.email ? `${esc(l.email.address)} (${l.email.kind === 'work' ? 'Work' : 'Gmail/Personal'})<br>` : ''}
        <a href="${esc(safeUrl(l.maps_url))}" target="_blank" rel="noopener">Open in Google Maps</a>

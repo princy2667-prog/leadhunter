@@ -13,7 +13,7 @@ use crate::domain::listing::place_key;
 use crate::domain::site::{classify_site, SiteKind};
 use crate::domain::job::{CrawlJob, JobStatus};
 use crate::domain::lead::{Email, EmailKind, Lead, LeadStatus, MetaAdvice, PhoneKind, Priority};
-use crate::domain::listing::BusinessListing;
+use crate::domain::listing::{BusinessListing, BusinessStatus};
 
 const SCHEMA: &str = "
 PRAGMA foreign_keys = ON;
@@ -121,6 +121,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("leads", "score_reasons", "TEXT NOT NULL DEFAULT '[]'"),
     ("leads", "score_version", "INTEGER NOT NULL DEFAULT 0"),
     ("leads", "place_key", "TEXT"),
+    ("leads", "business_status", "TEXT NOT NULL DEFAULT 'open'"),
+    ("leads", "has_hours", "INTEGER"),
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {
@@ -197,7 +199,7 @@ const LEAD_COLS: &str = "job_id, name, category, address, phone, phone_kind, web
 pub(crate) const LEAD_SELECT: &str = "l.id, l.job_id, l.name, l.category, l.address, l.phone, l.phone_kind, l.website, l.rating, \
     l.review_count, l.maps_url, l.email, l.email_kind, l.website_needed_reasons, l.website_improvements, l.meta_needed, \
     l.meta_reasons, l.priority, l.status, l.notes, l.created_at, l.assigned_to, u.display_name, l.follow_up_on, \
-    l.site_kind, l.score, l.score_reasons";
+    l.site_kind, l.score, l.score_reasons, l.business_status, l.has_hours";
 pub(crate) const LEAD_FROM: &str = "leads l LEFT JOIN users u ON u.id = l.assigned_to";
 
 pub struct SqliteLeadRepository {
@@ -250,14 +252,14 @@ fn write_analysis(conn: &Connection, id: i64, lead: &Lead, version: u32) -> Resu
         "UPDATE leads SET name = ?1, category = ?2, address = ?3, phone = ?4, phone_kind = ?5, website = ?6, rating = ?7,
             review_count = ?8, maps_url = ?9, email = COALESCE(?10, email), email_kind = CASE WHEN ?10 IS NULL THEN email_kind ELSE ?11 END,
             website_needed_reasons = ?12, website_improvements = ?13, meta_needed = ?14, meta_reasons = ?15, priority = ?16,
-            site_kind = ?17, score = ?18, score_reasons = ?19, score_version = ?20
+            site_kind = ?17, score = ?18, score_reasons = ?19, score_version = ?20, business_status = ?22, has_hours = ?23
          WHERE id = ?21",
         params![
             l.name, l.category, l.address, l.phone, lead.phone_kind.as_str(), l.website, l.rating, l.review_count, l.maps_url,
             lead.email.as_ref().map(|e| &e.address), lead.email.as_ref().map(|e| e.kind.as_str()),
             serde_json::to_string(&lead.website_needed_reasons)?, serde_json::to_string(&lead.website_improvements)?,
             lead.meta.needed, serde_json::to_string(&lead.meta.reasons)?, lead.priority.as_str(), lead.site_kind.as_str(),
-            lead.score, serde_json::to_string(&lead.score_reasons)?, version, id
+            lead.score, serde_json::to_string(&lead.score_reasons)?, version, id, l.business_status.as_str(), l.has_hours
         ],
     )?;
     Ok(())
@@ -295,6 +297,8 @@ pub(crate) fn lead_from_row(r: &Row) -> rusqlite::Result<Lead> {
             rating: r.get(8)?,
             review_count: r.get(9)?,
             maps_url: r.get(10)?,
+            business_status: BusinessStatus::parse(&r.get::<_, String>(27)?).unwrap_or_default(),
+            has_hours: r.get(28)?,
         },
         phone_kind: PhoneKind::parse(&r.get::<_, String>(6)?).unwrap_or(PhoneKind::Unknown),
         email: email.map(|address| Email {
@@ -397,7 +401,9 @@ impl LeadRepository for SqliteLeadRepository {
                         serde_json::to_string(&lead.score_reasons)?, SCORE_VERSION, key
                     ],
                 )?;
-                SavedLead { id: tx.last_insert_rowid(), new: true }
+                let id = tx.last_insert_rowid();
+                write_analysis(&tx, id, lead, SCORE_VERSION)?;
+                SavedLead { id, new: true }
             }
         };
         tx.execute("INSERT OR IGNORE INTO lead_jobs (lead_id, job_id) VALUES (?1, ?2)", params![saved.id, lead.job_id])?;

@@ -10,6 +10,27 @@ pub fn place_key(url: &str) -> String {
     ID_RE.captures(url).map_or_else(|| url.to_string(), |c| c[1].to_string())
 }
 
+/// Whether Google Maps says the business is open. Unknown reads as open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusinessStatus {
+    #[default]
+    Open,
+    TemporarilyClosed,
+    PermanentlyClosed,
+}
+str_enum!(BusinessStatus { Open => "open", TemporarilyClosed => "temporarily_closed", PermanentlyClosed => "permanently_closed" });
+
+impl BusinessStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::TemporarilyClosed => "Temporarily closed",
+            Self::PermanentlyClosed => "Permanently closed",
+        }
+    }
+}
+
 /// A business as read from its Google Maps listing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BusinessListing {
@@ -21,6 +42,11 @@ pub struct BusinessListing {
     pub rating: Option<f64>,
     pub review_count: Option<u32>,
     pub maps_url: String,
+    #[serde(default)]
+    pub business_status: BusinessStatus,
+    /// Whether opening hours are listed; `None` when the page didn't say.
+    #[serde(default)]
+    pub has_hours: Option<bool>,
 }
 
 impl BusinessListing {

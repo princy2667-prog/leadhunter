@@ -14,7 +14,7 @@ use url::Url;
 
 use super::browser::{current_url, eval_json, goto, BrowserSession};
 use crate::application::ports::{Blocked, LeadSource};
-use crate::domain::listing::BusinessListing;
+use crate::domain::listing::{BusinessListing, BusinessStatus};
 
 const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPTCHA_MSG: &str =
@@ -88,9 +88,17 @@ const PLACE_JS: &str = r#"(() => {
       }
     }
   }
+  // Open or closed: Maps shows "Permanently closed" / "Temporarily closed" as a line of its own.
+  const panel = [...document.querySelectorAll('div[role="main"]')].pop() || document.body;
+  const line = re => [...panel.querySelectorAll('span, div')].some(e => e.children.length === 0 && re.test((e.innerText || '').trim()));
+  const status = line(/^permanently closed$/i) ? 'permanently_closed' : line(/^temporarily closed$/i) ? 'temporarily_closed' : 'open';
+  // Hours: one "Monday, 9 AM to 8 PM" button per day; "Add hours" when there are none.
+  const days = [...panel.querySelectorAll('[aria-label]')]
+    .some(e => /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday),|open hours for the week/i.test(e.getAttribute('aria-label')));
+  const hours = days ? true : /\bAdd hours\b/.test(panel.innerText || '') ? false : null;
   const captcha = location.href.includes('/sorry/');
   return JSON.stringify({ name, category, address, website: web ? web.href : null, phone,
-    rating: Number.isFinite(rating) ? rating : null, reviews, captcha });
+    rating: Number.isFinite(rating) ? rating : null, reviews, status, hours, captcha });
 })()"#;
 
 /// Clicks "Reject all" on Google's cookie consent page, if shown.
@@ -119,6 +127,8 @@ struct RawPlace {
     phone: Option<String>,
     rating: Option<f64>,
     reviews: Option<u32>,
+    status: Option<String>,
+    hours: Option<bool>,
     captcha: bool,
 }
 
@@ -238,6 +248,8 @@ fn to_listing(raw: RawPlace, place_url: &str) -> BusinessListing {
         rating: raw.rating,
         review_count: raw.reviews,
         maps_url: place_url.to_string(),
+        business_status: raw.status.as_deref().and_then(BusinessStatus::parse).unwrap_or_default(),
+        has_hours: raw.hours,
     }
 }
 

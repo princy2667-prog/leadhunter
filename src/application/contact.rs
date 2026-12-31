@@ -15,8 +15,62 @@ static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 const IGNORED_EXTENSIONS: &[&str] = &[".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp"];
 const IGNORED_DOMAINS: &[&str] = &[
-    "example.com", "domain.com", "email.com", "sentry.io", "wixpress.com", "sentry-next.wixpress.com",
+    "example.com", "example.in", "domain.com", "domain.in", "email.com", "sentry.io", "wixpress.com",
+    "sentry-next.wixpress.com", "yourdomain.com", "yourcompany.com", "company.com", "website.com", "mysite.com",
+    "yoursite.com", "test.com", "sample.com", "abc.com", "xyz.com", "mail.com", "godaddy.com", "sentry.wixpress.com",
 ];
+/// Template placeholders ("your-email@...", "name@...") left in themes.
+const PLACEHOLDER_LOCALS: &[&str] = &[
+    "email", "your-email", "youremail", "your.email", "your_email", "yourname", "name", "user", "username",
+    "johndoe", "john.doe", "janedoe", "someone", "test",
+];
+
+/// `info [at] smile [dot] in`, `info(at)smile(dot)in`, `info {at} smile.in`.
+static OBFUSCATED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)([a-z0-9][a-z0-9._%+-]*)\s*[\[({<]\s*at\s*[\])}>]\s*([a-z0-9-]+(?:\s*(?:[\[({<]\s*dot\s*[\])}>]|\.)\s*[a-z0-9-]+)+)").unwrap()
+});
+static DOT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*(?:[\[({<]\s*dot\s*[\])}>]|\.)\s*").unwrap());
+static ENTITY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&#(x[0-9a-fA-F]+|\d+);").unwrap());
+/// Cloudflare hides emails as hex in `data-cfemail` or `/cdn-cgi/l/email-protection#<hex>`.
+static CFEMAIL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?:data-cfemail="|email-protection#)([0-9a-fA-F]{4,})"#).unwrap());
+
+/// Cloudflare's email protection: the first byte is a key XORed into every other byte.
+fn decode_cfemail(hex: &str) -> Option<String> {
+    let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect::<Option<_>>()?;
+    let (key, rest) = bytes.split_first()?;
+    String::from_utf8(rest.iter().map(|b| b ^ key).collect()).ok()
+}
+
+/// The page with hidden emails written out: HTML entities decoded, Cloudflare-protected and
+/// "[at]/[dot]" addresses appended in plain form.
+fn reveal_emails(html: &str) -> String {
+    let mut text = ENTITY_RE
+        .replace_all(html, |c: &regex::Captures| {
+            let n = &c[1];
+            let code = if let Some(hex) = n.strip_prefix(['x', 'X']) { u32::from_str_radix(hex, 16).ok() } else { n.parse().ok() };
+            code.and_then(char::from_u32).filter(|ch| ch.is_ascii_graphic()).map_or_else(|| c[0].to_string(), String::from)
+        })
+        .replace("%40", "@");
+    let mut extra = Vec::new();
+    for c in CFEMAIL_RE.captures_iter(&text) {
+        extra.extend(decode_cfemail(&c[1]));
+    }
+    for c in OBFUSCATED_RE.captures_iter(&text) {
+        extra.push(format!("{}@{}", &c[1], DOT_RE.replace_all(&c[2], ".")));
+    }
+    for e in extra {
+        text.push(' ');
+        text.push_str(&e);
+    }
+    text
+}
+
+/// Junk that looks like an email: theme placeholders and tracking ids (long hex strings).
+fn is_junk_email(email: &str) -> bool {
+    let (local, _) = email.split_once('@').unwrap_or((email, ""));
+    PLACEHOLDER_LOCALS.contains(&local) || (local.len() >= 16 && local.chars().all(|c| c.is_ascii_hexdigit()))
+}
 const PERSONAL_DOMAINS: &[&str] = &[
     "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "ymail.com", "hotmail.com",
     "outlook.com", "live.com", "rediffmail.com", "icloud.com", "aol.com", "protonmail.com", "proton.me",
@@ -24,12 +78,12 @@ const PERSONAL_DOMAINS: &[&str] = &[
 
 /// All email addresses in a page (mailto links and text), lower-cased, junk removed, first-seen order.
 pub fn extract_emails(html: &str) -> Vec<String> {
-    let text = html.replace("%40", "@").replace("&#64;", "@").replace("&#x40;", "@");
+    let text = reveal_emails(html);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for m in EMAIL_RE.find_iter(&text) {
         let email = m.as_str().trim_end_matches('.').to_lowercase();
-        if IGNORED_EXTENSIONS.iter().any(|ext| email.ends_with(ext)) {
+        if IGNORED_EXTENSIONS.iter().any(|ext| email.ends_with(ext)) || is_junk_email(&email) {
             continue;
         }
         let domain = email_domain(&email);
@@ -153,6 +207,16 @@ fn national_groups(phone: &str) -> Vec<String> {
 
 /// First same-site link whose URL or text mentions "contact".
 pub fn find_contact_link(html: &str, base_url: &str) -> Option<String> {
+    find_page_link(html, base_url, &["contact"])
+}
+
+/// First same-site link to an About page.
+pub fn find_about_link(html: &str, base_url: &str) -> Option<String> {
+    find_page_link(html, base_url, &["about"])
+}
+
+/// First same-site link whose URL or text contains one of `words`.
+fn find_page_link(html: &str, base_url: &str, words: &[&str]) -> Option<String> {
     let base = Url::parse(base_url).ok()?;
     let host = base.host_str()?.trim_start_matches("www.").to_string();
     let doc = Html::parse_document(html);
@@ -164,7 +228,7 @@ pub fn find_contact_link(html: &str, base_url: &str) -> Option<String> {
             continue;
         }
         let text = a.text().collect::<String>().to_lowercase();
-        if !lower.contains("contact") && !text.contains("contact") {
+        if !words.iter().any(|w| lower.contains(w) || text.contains(w)) {
             continue;
         }
         let Ok(url) = base.join(href) else { continue };
@@ -196,6 +260,23 @@ mod tests {
         let html = r#"<a href="mailto:Info@SmileDental.in">Mail</a> write to owner.smile@gmail.com.
             <img src="logo@2x.png"> test@example.com 7f3a@sentry.wixpress.com info%40smiledental.in"#;
         assert_eq!(extract_emails(html), vec!["info@smiledental.in", "owner.smile@gmail.com"]);
+    }
+
+    #[test]
+    fn finds_hidden_emails() {
+        // Cloudflare email protection of "info@smile.in" with key 0x42.
+        let key = 0x42u8;
+        let hex: String = std::iter::once(key).chain("info@smile.in".bytes().map(|b| b ^ key)).map(|b| format!("{b:02x}")).collect();
+        let html = format!(r#"<a href="/cdn-cgi/l/email-protection" data-cfemail="{hex}">[email&#160;protected]</a>
+            Write: care [at] smile [dot] in or owner(at)gmail(dot)com.
+            <a href="mailto:&#104;&#105;&#64;smile.in">mail</a>"#);
+        assert_eq!(extract_emails(&html), vec!["hi@smile.in", "info@smile.in", "care@smile.in", "owner@gmail.com"]);
+    }
+
+    #[test]
+    fn drops_theme_placeholders_and_tracking_ids() {
+        let html = "your-email@gmail.com name@smile.in info@yourdomain.com 3f2a9c8e7d6b5a4f3e2d1c0b@ingest.io hi@smile.in";
+        assert_eq!(extract_emails(html), vec!["hi@smile.in"]);
     }
 
     #[test]
@@ -236,5 +317,6 @@ mod tests {
             Some("https://www.smile.in/contact-us/")
         );
         assert_eq!(find_contact_link("<a href='/about'>About</a>", "https://smile.in/"), None);
+        assert_eq!(find_about_link("<a href='/about-us'>Our story</a>", "https://smile.in/").as_deref(), Some("https://smile.in/about-us"));
     }
 }

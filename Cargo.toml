@@ -28,6 +28,7 @@ rand = "0.8"
 argon2 = "0.5"
 sha2 = "0.10"
 rpassword = "7"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-native-tls", "hostname"] }
 
 [dev-dependencies]

@@ -109,6 +109,113 @@ pub fn lists_branches(website: &str) -> bool {
         .any(|p| lower.contains(p))
 }
 
+/// Why a listed website doesn't work. Found by a second, plain request after the browser fails,
+/// or by reading a page that loads but is a parking, suspension or placeholder page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteFailure {
+    /// The domain doesn't resolve: never registered, expired or deleted.
+    DomainGone,
+    /// The domain resolves but nothing answers on it.
+    NoServer,
+    /// HTTPS certificate invalid or expired: browsers show a security warning.
+    BadCertificate,
+    /// The server answers with an error (5xx).
+    ServerError,
+    /// The home page itself is missing (404 / 410).
+    NotFound,
+    /// A domain parking or "for sale" page.
+    Parked,
+    /// The hosting account is suspended or expired.
+    Suspended,
+    /// A default server page, "coming soon" or "under construction".
+    Placeholder,
+    /// Nothing came back in time, both in the browser and on a plain request. May be temporary.
+    NoAnswer,
+}
+
+impl SiteFailure {
+    pub const ALL: [Self; 9] = [
+        Self::DomainGone, Self::NoServer, Self::BadCertificate, Self::ServerError, Self::NotFound,
+        Self::Parked, Self::Suspended, Self::Placeholder, Self::NoAnswer,
+    ];
+
+    /// The line shown to the salesperson (stored with the lead's website improvements).
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::DomainGone => "Website is down: the domain does not exist or has expired",
+            Self::NoServer => "Website is down: no server answers at this address",
+            Self::BadCertificate => "Website shows a security warning: its HTTPS certificate is invalid",
+            Self::ServerError => "Website is down: the server returns an error",
+            Self::NotFound => "Website is broken: the home page is missing (404)",
+            Self::Parked => "Website is gone: the domain is parked or for sale",
+            Self::Suspended => "Website is down: the hosting account is suspended or expired",
+            Self::Placeholder => "Website is only a placeholder (coming soon / default server page)",
+            Self::NoAnswer => "Website did not respond when checked (may be temporary)",
+        }
+    }
+
+    /// True when we are sure the site is broken; `NoAnswer` may just be a slow day.
+    pub fn is_certain(&self) -> bool {
+        *self != Self::NoAnswer
+    }
+
+    /// Reads a stored message back. Leads saved before these checks say only "not reachable".
+    pub fn from_issue(issue: &str) -> Option<Self> {
+        if issue == "Website not reachable / broken" {
+            return Some(Self::NoAnswer);
+        }
+        Self::ALL.into_iter().find(|f| f.message() == issue)
+    }
+}
+
+/// Spots a page that loads but is not the business's site: parking, suspension, placeholder.
+/// Only short pages are judged, so a real site that mentions "coming soon" is not caught.
+pub fn dead_page(html: &str) -> Option<SiteFailure> {
+    let lower = html.to_lowercase();
+    if lower.contains("cgi-sys/suspendedpage") {
+        return Some(SiteFailure::Suspended);
+    }
+    let text = visible_text(&lower);
+    if text.len() > 2500 {
+        return None;
+    }
+    const SUSPENDED: &[&str] = &[
+        "account suspended", "account has been suspended", "website is suspended", "site has been suspended",
+        "hosting has expired", "hosting account has expired", "this site is currently unavailable",
+    ];
+    const PARKED: &[&str] = &[
+        "domain is for sale", "domain may be for sale", "buy this domain", "domain is parked", "parked free",
+        "domain has expired", "domain name has expired", "this domain is available", "hugedomains", "sedoparking",
+        "parkingcrew", "afternic", "bodis.com", "is for sale!",
+    ];
+    const PLACEHOLDER: &[&str] = &[
+        "coming soon", "under construction", "launching soon", "website is under maintenance", "welcome to nginx",
+        "apache2 ubuntu default page", "apache2 debian default page", "it works!", "index of /", "default web page",
+        "future home of something quite cool", "web server's default page", "hostinger: your website is",
+    ];
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if has(SUSPENDED) {
+        Some(SiteFailure::Suspended)
+    } else if has(PARKED) {
+        Some(SiteFailure::Parked)
+    } else if has(PLACEHOLDER) {
+        Some(SiteFailure::Placeholder)
+    } else {
+        None
+    }
+}
+
+/// Page text without scripts, styles and tags, spaces collapsed. Good enough for phrase checks.
+fn visible_text(lower_html: &str) -> String {
+    static BLOCKS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<(script|style|noscript)\b.*?</(script|style|noscript)>").unwrap());
+    static TAGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<[^>]*>").unwrap());
+    let no_blocks = BLOCKS.replace_all(lower_html, " ");
+    let text = TAGS.replace_all(&no_blocks, " ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,5 +250,27 @@ mod tests {
         assert_eq!(platform_name("https://linktr.ee/a"), "Linktree");
         assert!(lists_branches("https://www.khenidentalcare.com/locations/swastik-plaza/"));
         assert!(!lists_branches("https://smile.in/contact"));
+    }
+
+    #[test]
+    fn reads_failure_messages_back_including_old_ones() {
+        for f in SiteFailure::ALL {
+            assert_eq!(SiteFailure::from_issue(f.message()), Some(f));
+        }
+        assert_eq!(SiteFailure::from_issue("Website not reachable / broken"), Some(SiteFailure::NoAnswer));
+        assert_eq!(SiteFailure::from_issue("Not mobile friendly"), None);
+    }
+
+    #[test]
+    fn spots_parked_suspended_and_placeholder_pages() {
+        assert_eq!(dead_page("<html><body><h1>Account Suspended</h1></body></html>"), Some(SiteFailure::Suspended));
+        assert_eq!(dead_page("<iframe src='/cgi-sys/suspendedpage.cgi'></iframe>"), Some(SiteFailure::Suspended));
+        assert_eq!(dead_page("<title>smile.in</title><p>This domain is for sale! Contact HugeDomains</p>"), Some(SiteFailure::Parked));
+        assert_eq!(dead_page("<h1>Welcome to nginx!</h1>"), Some(SiteFailure::Placeholder));
+        assert_eq!(dead_page("<h1>Coming Soon</h1><script>var x='lots of code';</script>"), Some(SiteFailure::Placeholder));
+        // An app that draws itself with JavaScript looks empty to a plain request: not judged dead.
+        assert_eq!(dead_page("<html><body><div id=root></div><script>render()</script></body></html>"), None);
+        let real = format!("<h1>Smile Dental</h1><p>New branch coming soon!</p><p>{}</p>", "Root canal, implants and braces. ".repeat(100));
+        assert_eq!(dead_page(&real), None);
     }
 }

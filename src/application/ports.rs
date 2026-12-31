@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::domain::job::{CrawlJob, JobStatus};
 use crate::domain::lead::{Lead, LeadStatus, Priority};
 use crate::domain::listing::BusinessListing;
+use crate::domain::site::SiteFailure;
 use crate::domain::team::{AccessRequest, Activity, ActivityKind, CallOutcome, EmailTemplate, RequestStatus, Role, User};
 
 /// The site refused us (CAPTCHA / "unusual traffic"). The crawl stops instead of retrying.
@@ -46,12 +47,27 @@ pub struct PageCapture {
 pub struct SitePages {
     pub home: PageCapture,
     pub contact: Option<PageCapture>,
+    /// The About page, read only when home and contact pages had no email.
+    pub about: Option<PageCapture>,
 }
 
-/// Loads a business website (home page and contact page).
+/// What a plain request found when the browser could not load a site.
+#[derive(Debug, Clone)]
+pub enum SiteCheck {
+    /// The site answers (just slowly, or not to the browser): its raw home page.
+    Works(PageCapture),
+    Broken(SiteFailure),
+}
+
+/// Loads a business website (home, contact and about pages).
 #[async_trait]
 pub trait SiteFetcher: Send + Sync {
     async fn fetch(&self, url: &str) -> Result<SitePages>;
+
+    /// Second opinion after `fetch` fails: is the site really broken, and how?
+    async fn diagnose(&self, _url: &str) -> SiteCheck {
+        SiteCheck::Broken(SiteFailure::NoAnswer)
+    }
 }
 
 #[derive(Debug, Clone, Default)]

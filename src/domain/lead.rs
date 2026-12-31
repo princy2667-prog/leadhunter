@@ -2,7 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::listing::BusinessListing;
-use super::site::SiteKind;
+use super::site::{SiteFailure, SiteKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,7 +97,8 @@ pub struct MetaAdvice {
 /// What the website audit found.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WebsiteAudit {
-    pub reachable: bool,
+    /// Set when the site doesn't work: then `issues` holds just its message.
+    pub failure: Option<SiteFailure>,
     pub issues: Vec<String>,
     pub has_meta_pixel: bool,
     pub has_facebook: bool,

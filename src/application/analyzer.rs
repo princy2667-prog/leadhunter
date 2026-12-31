@@ -9,13 +9,12 @@ use scraper::{Html, Selector};
 use super::contact::{classify_phone, pick_best_email};
 use super::ports::LeadRepository;
 use crate::domain::lead::{Lead, LeadStatus, MetaAdvice, PhoneKind, Priority, WebsiteAudit};
-use crate::domain::listing::BusinessListing;
-use crate::domain::site::{lists_branches, platform_name, SiteKind};
+use crate::domain::listing::{BusinessListing, BusinessStatus};
+use crate::domain::site::{lists_branches, platform_name, SiteFailure, SiteKind};
 
-pub const UNREACHABLE: &str = "Website not reachable / broken";
 
 /// Bump when the rules change: leads saved under an older version are re-scored on startup.
-pub const SCORE_VERSION: u32 = 1;
+pub const SCORE_VERSION: u32 = 2;
 
 static COPYRIGHT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:©|&copy;|&#169;|copyright)\s*(?:(?:19|20)\d{2}\s*(?:-|–|&ndash;)\s*)?((?:19|20)\d{2})").unwrap()
@@ -103,7 +102,7 @@ pub fn audit_website(home_html: &str, contact_html: Option<&str>, final_url: &st
     }
 
     WebsiteAudit {
-        reachable: true,
+        failure: None,
         issues,
         has_meta_pixel: raw.contains("connect.facebook.net") && raw.contains("fbq("),
         has_facebook: links.iter().any(|h| h.contains("facebook.com/") && !h.contains("facebook.com/tr") && !h.contains("sharer")),
@@ -113,8 +112,9 @@ pub fn audit_website(home_html: &str, contact_html: Option<&str>, final_url: &st
 }
 
 /// Audit result for a site that failed to load.
-pub fn unreachable_audit() -> WebsiteAudit {
-    WebsiteAudit { reachable: false, issues: vec![UNREACHABLE.to_string()], ..Default::default() }
+/// The audit of a site that doesn't work: its one problem is that.
+pub fn broken_audit(failure: SiteFailure) -> WebsiteAudit {
+    WebsiteAudit { failure: Some(failure), issues: vec![failure.message().to_string()], ..Default::default() }
 }
 
 /// Why a business without a real website needs one. Empty when it has one.
@@ -194,12 +194,13 @@ pub fn lead_score(listing: &BusinessListing, audit: Option<&WebsiteAudit>, phone
         reasons.push(if p < 0 { format!("{p} {why}") } else { format!("+{p} {why}") });
     };
     let site = listing.website.as_deref().unwrap_or("");
-    let reachable = audit.is_none_or(|a| a.reachable);
+    let failure = audit.and_then(|a| a.failure);
     match listing.site_kind() {
         SiteKind::None => add(40, "No website".into()),
         SiteKind::Social => add(40, format!("Only a {} page, no website", platform_name(site))),
         SiteKind::Directory => add(35, format!("Only a {} listing, no website", platform_name(site))),
-        _ if !reachable => add(35, "Website is broken or not loading".into()),
+        _ if failure.is_some_and(|f| f.is_certain()) => add(35, failure.unwrap().message().into()),
+        _ if failure.is_some() => add(20, failure.unwrap().message().into()),
         kind => {
             let issues = audit.map(|a| a.issues.as_slice()).unwrap_or_default();
             let cap = if kind == SiteKind::FreeBuilder {
@@ -244,6 +245,14 @@ pub fn lead_score(listing: &BusinessListing, audit: Option<&WebsiteAudit>, phone
     if lists_branches(site) {
         add(-15, "Website lists several branches: probably a chain".into());
     }
+    if listing.has_hours == Some(false) {
+        add(5, "No opening hours on Google: the listing is incomplete".into());
+    }
+    match listing.business_status {
+        BusinessStatus::PermanentlyClosed => add(-100, "Permanently closed on Google Maps: do not call".into()),
+        BusinessStatus::TemporarilyClosed => add(-25, "Temporarily closed on Google Maps".into()),
+        BusinessStatus::Open => {}
+    }
     (points.clamp(0, 100) as u8, reasons)
 }
 
@@ -286,9 +295,13 @@ pub fn build_lead(job_id: &str, listing: BusinessListing, audit: Option<&Website
 /// Keeps everything the team did with it (status, notes, owner, follow-up).
 pub fn rescore(lead: &Lead) -> Lead {
     let has_reason = |text: &str| lead.meta.reasons.iter().any(|r| r.starts_with(text));
-    let issues: Vec<String> = lead.website_improvements.iter().filter(|i| i.as_str() != FREE_BUILDER_ISSUE).cloned().collect();
+    let failure = lead.website_improvements.iter().find_map(|i| SiteFailure::from_issue(i));
+    let issues: Vec<String> = match failure {
+        Some(f) => vec![f.message().to_string()],
+        None => lead.website_improvements.iter().filter(|i| i.as_str() != FREE_BUILDER_ISSUE).cloned().collect(),
+    };
     let audit = WebsiteAudit {
-        reachable: !issues.iter().any(|i| i == UNREACHABLE),
+        failure,
         has_meta_pixel: !has_reason("No Meta Pixel"),
         has_facebook: !has_reason("No Facebook page"),
         has_instagram: !has_reason("No Instagram profile"),
@@ -407,11 +420,36 @@ mod tests {
     }
 
     #[test]
-    fn unreachable_site_is_hot() {
-        let audit = unreachable_audit();
-        let lead = build_lead("job", listing(Some("https://dead.in"), 4.0, 100), Some(&audit), &[]);
-        assert_eq!(lead.priority, Priority::Hot);
-        assert_eq!(lead.website_improvements, vec![UNREACHABLE]);
+    fn dead_site_is_hot_but_a_silent_one_counts_less() {
+        let dead = build_lead("job", listing(Some("https://dead.in"), 4.0, 100), Some(&broken_audit(SiteFailure::DomainGone)), &[]);
+        assert_eq!(dead.priority, Priority::Hot, "{:?}", dead.score_reasons);
+        assert_eq!(dead.website_improvements, vec![SiteFailure::DomainGone.message()]);
+        assert_eq!(dead.score_reasons[0], format!("+35 {}", SiteFailure::DomainGone.message()));
+        let silent = build_lead("job", listing(Some("https://slow.in"), 4.0, 100), Some(&broken_audit(SiteFailure::NoAnswer)), &[]);
+        assert_eq!(dead.score - silent.score, 15);
+    }
+
+    #[test]
+    fn closed_businesses_and_missing_hours() {
+        let mut l = listing(None, 4.8, 136);
+        let open = build_lead("job", l.clone(), None, &[]).score;
+        l.has_hours = Some(false);
+        assert_eq!(build_lead("job", l.clone(), None, &[]).score, open + 5);
+        l.business_status = BusinessStatus::TemporarilyClosed;
+        assert_eq!(build_lead("job", l.clone(), None, &[]).score, open + 5 - 25);
+        l.business_status = BusinessStatus::PermanentlyClosed;
+        let closed = build_lead("job", l, None, &[]);
+        assert_eq!((closed.score, closed.priority), (0, Priority::Cold));
+        assert!(closed.score_reasons.last().unwrap().starts_with("-100 Permanently closed"));
+    }
+
+    #[test]
+    fn rescore_reads_old_unreachable_sites_as_not_answering() {
+        let mut old = build_lead("job", listing(Some("https://slow.in"), 4.0, 100), Some(&bare_audit()), &[]);
+        old.website_improvements = vec!["Website not reachable / broken".into()];
+        let fresh = rescore(&old);
+        assert_eq!(fresh.website_improvements, vec![SiteFailure::NoAnswer.message()]);
+        assert_eq!(fresh.score_reasons[0], format!("+20 {}", SiteFailure::NoAnswer.message()));
     }
 
     fn bare_audit() -> WebsiteAudit {

@@ -12,6 +12,7 @@ use crate::application::ports::{EmployeeSummary, ReportWriter};
 use crate::application::contact::whatsapp_link;
 use crate::domain::job::CrawlJob;
 use crate::domain::lead::{Lead, Priority};
+use crate::domain::listing::BusinessStatus;
 use crate::domain::team::Activity;
 
 pub const SHEET_ANALYSIS: &str = "All Leads - Analysis";
@@ -21,7 +22,8 @@ const ANALYSIS_COLUMNS: &[(&str, f64)] = &[
     ("Business Name", 28.0), ("Category", 18.0), ("Website Type", 16.0), ("Website", 30.0),
     ("Why They Need a Website", 55.0), ("Website Improvements", 55.0), ("Email", 30.0), ("Email Type", 15.0),
     ("Needs Meta Marketing", 12.0), ("Meta Marketing Reasons", 48.0), ("Phone", 18.0), ("WhatsApp", 14.0), ("Rating", 8.0),
-    ("Reviews", 9.0), ("Priority", 9.0), ("Score", 7.0), ("Why This Score", 48.0), ("Google Maps Link", 16.0),
+    ("Reviews", 9.0), ("Priority", 9.0), ("Score", 7.0), ("Why This Score", 48.0), ("On Google Maps", 18.0),
+    ("Google Maps Link", 16.0),
 ];
 
 const CALL_LIST_COLUMNS: &[(&str, f64)] = &[
@@ -149,7 +151,12 @@ fn write_analysis(ws: &mut Worksheet, leads: &[Lead], s: &Styles) -> Result<()> 
         text(ws, r, 14, Some(lead.priority.label()), s.priority(lead.priority))?;
         number(ws, r, 15, Some(f64::from(lead.score)), s.priority(lead.priority))?;
         text(ws, r, 16, Some(&bullets(&lead.score_reasons)), c)?;
-        link(ws, r, 17, Some(&l.maps_url), Some("Open in Maps"), c)?;
+        let maps_status = match (l.business_status, l.has_hours) {
+            (BusinessStatus::Open, Some(false)) => "Open, no hours listed",
+            (status, _) => status.label(),
+        };
+        text(ws, r, 17, Some(maps_status), c)?;
+        link(ws, r, 18, Some(&l.maps_url), Some("Open in Maps"), c)?;
     }
     ws.autofilter(0, 0, leads.len() as u32, ANALYSIS_COLUMNS.len() as u16 - 1)?;
     Ok(())
@@ -187,7 +194,11 @@ impl ReportWriter for ExcelReportWriter {
         let styles = Styles::new();
         let mut workbook = Workbook::new();
         write_analysis(workbook.add_worksheet(), leads, &styles)?;
-        let no_website: Vec<&Lead> = leads.iter().filter(|l| !l.listing.has_website()).collect();
+        // Who to call: no real website, still in business.
+        let no_website: Vec<&Lead> = leads
+            .iter()
+            .filter(|l| !l.listing.has_website() && l.listing.business_status != BusinessStatus::PermanentlyClosed)
+            .collect();
         write_call_list(workbook.add_worksheet(), &no_website, &styles)?;
         workbook.save(&path)?;
         Ok(path)

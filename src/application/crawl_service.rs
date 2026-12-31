@@ -14,12 +14,13 @@ use chrono::{Datelike, Utc};
 use futures::StreamExt;
 use tokio::time::Instant;
 
-use super::analyzer::{audit_website, build_lead, unreachable_audit};
+use super::analyzer::{audit_website, broken_audit, build_lead};
 use super::contact::extract_emails;
 use super::politeness::{is_transient, with_retries, Throttle};
-use super::ports::{Blocked, LeadFilter, LeadRepository, LeadSource, ReportWriter, SiteFetcher};
+use super::ports::{Blocked, LeadFilter, LeadRepository, LeadSource, ReportWriter, SiteCheck, SiteFetcher, SitePages};
 use crate::domain::job::{CrawlJob, JobStatus};
 use crate::domain::listing::place_key;
+use crate::domain::site::{dead_page, SiteFailure};
 
 /// Extra attempts for a place page and for a business website.
 const LISTING_RETRIES: u32 = 2;
@@ -37,7 +38,10 @@ struct CrawlStats {
     retries: u32,
     no_website: u32,
     sites_reached: u32,
-    sites_unreachable: u32,
+    /// Loaded only on the plain-request check (too slow for the browser, or it refused the browser).
+    sites_rescued: u32,
+    sites_broken: u32,
+    sites_silent: u32,
     emails_found: u32,
 }
 
@@ -157,7 +161,9 @@ impl CrawlService {
             retries = s.retries,
             no_website = s.no_website,
             sites_reached = s.sites_reached,
-            sites_unreachable = s.sites_unreachable,
+            sites_rescued = s.sites_rescued,
+            sites_broken = s.sites_broken,
+            sites_silent = s.sites_silent,
             emails_found = s.emails_found,
             maps_delay_s = format!("{:.1}", self.maps_throttle.delay().as_secs_f64()),
             elapsed_s = started.elapsed().as_secs(),
@@ -191,25 +197,26 @@ impl CrawlService {
                 (None, Vec::new())
             }
             Some(website) => {
-                let (pages, retries) = with_retries(SITE_RETRIES, RETRY_BACKOFF, is_transient, || self.sites.fetch(&website)).await;
-                stats.lock().unwrap().retries += retries;
-                match pages {
+                match self.load_site(&website, stats).await {
                     Ok(pages) => {
                         let contact_html = pages.contact.as_ref().map(|c| c.html.as_str());
                         let audit = audit_website(&pages.home.html, contact_html, &pages.home.final_url, pages.home.load_ms, Utc::now().year());
-                        let mut emails = extract_emails(&pages.home.html);
-                        for e in contact_html.map(extract_emails).unwrap_or_default() {
-                            if !emails.contains(&e) {
-                                emails.push(e);
+                        let mut emails = Vec::new();
+                        for page in std::iter::once(&pages.home).chain(&pages.contact).chain(&pages.about) {
+                            for e in extract_emails(&page.html) {
+                                if !emails.contains(&e) {
+                                    emails.push(e);
+                                }
                             }
                         }
                         stats.lock().unwrap().sites_reached += 1;
                         (Some(audit), emails)
                     }
-                    Err(e) => {
-                        tracing::info!(%website, "website did not load: {e:#}");
-                        stats.lock().unwrap().sites_unreachable += 1;
-                        (Some(unreachable_audit()), Vec::new())
+                    Err(failure) => {
+                        tracing::info!(%website, problem = failure.message(), "website does not work");
+                        let mut s = stats.lock().unwrap();
+                        *(if failure.is_certain() { &mut s.sites_broken } else { &mut s.sites_silent }) += 1;
+                        (Some(broken_audit(failure)), Vec::new())
                     }
                 }
             }
@@ -222,6 +229,34 @@ impl CrawlService {
         self.repo.save_lead(&lead)?;
         Ok(true)
     }
+
+    /// Loads a site in the browser. If that fails, a plain request tells a slow site (audited from
+    /// what it returned) from a broken one, and why. A page that loads can still be parked or suspended.
+    async fn load_site(&self, website: &str, stats: &Mutex<CrawlStats>) -> Result<SitePages, SiteFailure> {
+        let (pages, retries) = with_retries(SITE_RETRIES, RETRY_BACKOFF, is_transient, || self.sites.fetch(website)).await;
+        stats.lock().unwrap().retries += retries;
+        let pages = match pages {
+            Ok(pages) => pages,
+            Err(e) => {
+                tracing::info!(%website, "browser could not load the website, checking it directly: {e:#}");
+                match self.sites.diagnose(website).await {
+                    SiteCheck::Broken(failure) => return Err(failure),
+                    SiteCheck::Works(mut home) => {
+                        // The browser gave up after its 25s limit: the site is at least that slow for a visitor.
+                        if format!("{e:#}").contains("timed out after") {
+                            home.load_ms = home.load_ms.max(25_000);
+                        }
+                        stats.lock().unwrap().sites_rescued += 1;
+                        SitePages { home, contact: None, about: None }
+                    }
+                }
+            }
+        };
+        match dead_page(&pages.home.html) {
+            Some(failure) => Err(failure),
+            None => Ok(pages),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -233,8 +268,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::application::analyzer::UNREACHABLE;
-    use crate::application::ports::{PageCapture, SitePages};
+    use crate::application::ports::PageCapture;
     use crate::domain::lead::Lead;
     use crate::domain::listing::BusinessListing;
     use crate::infrastructure::sqlite_repo::SqliteLeadRepository;
@@ -257,11 +291,19 @@ mod tests {
     #[async_trait]
     impl SiteFetcher for FakeSites {
         async fn fetch(&self, url: &str) -> Result<SitePages> {
-            if url.contains("dead") {
-                bail!("timed out");
+            if url.contains("dead") || url.contains("slow") {
+                bail!("timed out after 25s loading {url}");
             }
-            let home = PageCapture { final_url: url.into(), html: "<a href='mailto:hi@good.in'>x</a>".into(), load_ms: 500 };
-            Ok(SitePages { home, contact: None })
+            let html = if url.contains("parked") { "<h1>This domain is for sale!</h1>" } else { "<a href='mailto:hi@good.in'>x</a>" };
+            let about = PageCapture { final_url: format!("{url}about"), html: "write to owner@good.in".into(), load_ms: 0 };
+            Ok(SitePages { home: PageCapture { final_url: url.into(), html: html.into(), load_ms: 500 }, contact: None, about: Some(about) })
+        }
+        async fn diagnose(&self, url: &str) -> SiteCheck {
+            if url.contains("slow") {
+                let home = PageCapture { final_url: url.into(), html: "<title>Slow</title> sales@slow.in".into(), load_ms: 900 };
+                return SiteCheck::Works(home);
+            }
+            SiteCheck::Broken(SiteFailure::DomainGone)
         }
     }
 
@@ -279,7 +321,10 @@ mod tests {
     }
 
     fn service(urls: &[&str], repo: Arc<SqliteLeadRepository>, report: Arc<FakeReport>) -> CrawlService {
-        let places = [place("good", Some("https://good.in")), place("dead", Some("https://dead.in")), place("nosite", None)];
+        let places = [
+            place("good", Some("https://good.in")), place("dead", Some("https://dead.in")), place("nosite", None),
+            place("slow", Some("https://slow.in")), place("parked", Some("https://parked.in")),
+        ];
         let map = places.into_iter().map(|p| (p.maps_url.clone(), p)).collect();
         let source = FakeSource(urls.iter().map(|s| s.to_string()).collect(), map);
         CrawlService::new(Arc::new(source), Arc::new(FakeSites), repo, report, 2)
@@ -291,17 +336,22 @@ mod tests {
         let report = Arc::new(FakeReport::default());
         let job = CrawlJob::new("dentist", "Surat", 10);
         repo.create_job(&job).unwrap();
-        let urls = ["u/good", "u/dead", "u/nosite", "u/good", "u/missing"];
+        let urls = ["u/good", "u/dead", "u/nosite", "u/good", "u/missing", "u/slow", "u/parked"];
         let path = service(&urls, repo.clone(), report.clone()).run(&job).await.unwrap();
 
         assert_eq!(path, PathBuf::from("output/test.xlsx"));
-        assert_eq!(*report.0.lock().unwrap(), 3);
+        assert_eq!(*report.0.lock().unwrap(), 5);
         let saved = repo.get_job(&job.id).unwrap().unwrap();
-        assert_eq!((saved.status, saved.found, saved.processed), (JobStatus::Done, 4, 4));
+        assert_eq!((saved.status, saved.found, saved.processed), (JobStatus::Done, 6, 6));
         let leads = repo.list_leads(&LeadFilter::default()).unwrap();
         let by_name = |n: &str| leads.iter().find(|l| l.listing.name == n).unwrap();
         assert_eq!(by_name("good").email.as_ref().unwrap().address, "hi@good.in");
-        assert_eq!(by_name("dead").website_improvements, vec![UNREACHABLE]);
+        assert_eq!(by_name("dead").website_improvements, vec![SiteFailure::DomainGone.message()]);
+        assert_eq!(by_name("parked").website_improvements, vec![SiteFailure::Parked.message()]);
+        // Too slow for the browser but it answers: audited from the plain request, not called broken.
+        let slow = by_name("slow");
+        assert!(slow.website_improvements.iter().any(|i| i.starts_with("Slow loading: took 25.0s")), "{:?}", slow.website_improvements);
+        assert_eq!(slow.email.as_ref().unwrap().address, "sales@slow.in");
         assert!(!by_name("nosite").website_needed_reasons.is_empty());
     }
 
