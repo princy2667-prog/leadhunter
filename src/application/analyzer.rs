@@ -7,10 +7,15 @@ use regex::Regex;
 use scraper::{Html, Selector};
 
 use super::contact::{classify_phone, pick_best_email};
+use super::ports::LeadRepository;
 use crate::domain::lead::{Lead, LeadStatus, MetaAdvice, PhoneKind, Priority, WebsiteAudit};
 use crate::domain::listing::BusinessListing;
+use crate::domain::site::{lists_branches, platform_name, SiteKind};
 
 pub const UNREACHABLE: &str = "Website not reachable / broken";
+
+/// Bump when the rules change: leads saved under an older version are re-scored on startup.
+pub const SCORE_VERSION: u32 = 1;
 
 static COPYRIGHT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:©|&copy;|&#169;|copyright)\s*(?:(?:19|20)\d{2}\s*(?:-|–|&ndash;)\s*)?((?:19|20)\d{2})").unwrap()
@@ -112,16 +117,25 @@ pub fn unreachable_audit() -> WebsiteAudit {
     WebsiteAudit { reachable: false, issues: vec![UNREACHABLE.to_string()], ..Default::default() }
 }
 
-/// Why a business without a website needs one. Empty when it has a website.
+/// Why a business without a real website needs one. Empty when it has one.
 pub fn website_needed_reasons(listing: &BusinessListing) -> Vec<String> {
-    if listing.has_website() {
-        return Vec::new();
-    }
-    let mut reasons = vec![
-        "No website: customers searching on Google can't see services, prices or photos".to_string(),
-        "Relies only on the Google Maps listing — no owned online presence".to_string(),
-        "Cannot take online bookings or enquiries 24×7".to_string(),
-    ];
+    let site = listing.website.as_deref().unwrap_or("");
+    let mut reasons = match listing.site_kind() {
+        SiteKind::Own | SiteKind::FreeBuilder => return Vec::new(),
+        SiteKind::None => vec![
+            "No website: customers searching on Google can't see services, prices or photos".to_string(),
+            "Relies only on the Google Maps listing — no owned online presence".to_string(),
+        ],
+        SiteKind::Social => vec![
+            format!("Its only \"website\" is a {} page: it doesn't come up in Google searches like a real site", platform_name(site)),
+            "No owned online presence: the platform controls the page and its reach".to_string(),
+        ],
+        SiteKind::Directory => vec![
+            format!("Its only \"website\" is a {} listing: customers see competitors on the same page", platform_name(site)),
+            "No owned online presence: the directory controls the page".to_string(),
+        ],
+    };
+    reasons.push("Cannot take online bookings or enquiries 24×7".to_string());
     let reviews = listing.reviews();
     let rating = listing.rating.unwrap_or(0.0);
     if reviews >= 50 && rating >= 4.0 {
@@ -136,15 +150,16 @@ pub fn website_needed_reasons(listing: &BusinessListing) -> Vec<String> {
 pub fn meta_advice(listing: &BusinessListing, audit: Option<&WebsiteAudit>) -> MetaAdvice {
     let mut reasons = Vec::new();
     let site = audit.filter(|_| listing.has_website());
+    let listed = listing.website.as_deref().map(platform_name).unwrap_or_default();
     match site {
         None => reasons.push("No website — Facebook/Instagram ads are the fastest way to get enquiries".to_string()),
         Some(a) if !a.has_meta_pixel => reasons.push("No Meta Pixel installed — can't run retargeting ads".to_string()),
         Some(_) => {}
     }
-    if !site.is_some_and(|a| a.has_facebook) {
+    if !site.is_some_and(|a| a.has_facebook) && listed != "Facebook" {
         reasons.push("No Facebook page linked".to_string());
     }
-    if !site.is_some_and(|a| a.has_instagram) {
+    if !site.is_some_and(|a| a.has_instagram) && listed != "Instagram" {
         reasons.push("No Instagram profile linked".to_string());
     }
     if listing.reviews() < 50 {
@@ -153,29 +168,109 @@ pub fn meta_advice(listing: &BusinessListing, audit: Option<&WebsiteAudit>) -> M
     MetaAdvice { needed: !reasons.is_empty(), reasons }
 }
 
-pub fn priority(listing: &BusinessListing, audit: Option<&WebsiteAudit>, meta: &MetaAdvice) -> Priority {
-    let issues = audit.map_or(0, |a| a.issues.len());
-    let unreachable = audit.is_some_and(|a| !a.reachable);
-    if !listing.has_website() || unreachable || issues >= 5 {
-        Priority::Hot
-    } else if issues >= 2 || meta.needed {
-        Priority::Warm
-    } else {
-        Priority::Cold
+/// Points for each website problem; the rest of an audit's issues count 1.
+const ISSUE_POINTS: &[(&str, u32)] = &[
+    ("Not mobile-friendly", 10), ("Not secure", 8), ("Slow loading", 6), ("Missing page title", 4), ("Outdated copyright", 4),
+    ("No click-to-call", 3), ("No WhatsApp", 3), ("No contact form", 3), ("Missing meta description", 2), ("No H1", 2),
+    ("No Google Analytics", 2),
+];
+pub const FREE_BUILDER_ISSUE: &str = "Free website builder address: no own domain, looks less trustworthy";
+
+fn issue_points(issues: &[String]) -> u32 {
+    issues
+        .iter()
+        .filter(|i| i.as_str() != FREE_BUILDER_ISSUE)
+        .map(|i| ISSUE_POINTS.iter().find(|(k, _)| i.contains(k)).map_or(1, |(_, p)| *p))
+        .sum()
+}
+
+/// 0-100 and the reason for every point. Need (no or bad website) counts most; fit (an active business
+/// we can reach) next; very large businesses and chains lose points because they rarely buy from us.
+pub fn lead_score(listing: &BusinessListing, audit: Option<&WebsiteAudit>, phone_kind: PhoneKind, has_email: bool) -> (u8, Vec<String>) {
+    let mut points: i32 = 0;
+    let mut reasons = Vec::new();
+    let mut add = |p: i32, why: String| {
+        points += p;
+        reasons.push(if p < 0 { format!("{p} {why}") } else { format!("+{p} {why}") });
+    };
+    let site = listing.website.as_deref().unwrap_or("");
+    let reachable = audit.is_none_or(|a| a.reachable);
+    match listing.site_kind() {
+        SiteKind::None => add(40, "No website".into()),
+        SiteKind::Social => add(40, format!("Only a {} page, no website", platform_name(site))),
+        SiteKind::Directory => add(35, format!("Only a {} listing, no website", platform_name(site))),
+        _ if !reachable => add(35, "Website is broken or not loading".into()),
+        kind => {
+            let issues = audit.map(|a| a.issues.as_slice()).unwrap_or_default();
+            let cap = if kind == SiteKind::FreeBuilder {
+                add(25, "Free builder site, no own domain".into());
+                15
+            } else {
+                30
+            };
+            let found = issues.iter().filter(|i| i.as_str() != FREE_BUILDER_ISSUE).count();
+            if found > 0 {
+                add(issue_points(issues).min(cap) as i32, format!("Website problems ({found} found)"));
+            }
+            if audit.is_some_and(|a| !a.has_meta_pixel) {
+                add(5, "No Meta Pixel: not running ads".into());
+            }
+        }
     }
+    let reviews = listing.reviews();
+    match reviews {
+        100.. => add(15, format!("Established business ({reviews} reviews)")),
+        30..=99 => add(10, format!("Active business ({reviews} reviews)")),
+        10..=29 => add(5, format!("Some reviews ({reviews})")),
+        _ => add(0, format!("Very few reviews ({reviews}): may be new or very small")),
+    }
+    match listing.rating {
+        Some(r) if r >= 4.0 => add(5, format!("Well rated ({r:.1}★)")),
+        Some(r) if r < 3.5 && reviews >= 5 => add(-5, format!("Poorly rated ({r:.1}★)")),
+        _ => {}
+    }
+    match (listing.phone.is_some(), phone_kind) {
+        (false, _) => add(-15, "No phone number listed".into()),
+        (true, PhoneKind::Mobile) => add(10, "Mobile number: likely reaches the owner".into()),
+        (true, PhoneKind::Landline | PhoneKind::TollFree) => add(5, "Company phone number".into()),
+        (true, PhoneKind::Unknown) => {}
+    }
+    if has_email {
+        add(5, "Email found".into());
+    }
+    if reviews >= 1000 {
+        add(-20, format!("Very large business ({reviews} reviews): likely has an agency already"));
+    }
+    if lists_branches(site) {
+        add(-15, "Website lists several branches: probably a chain".into());
+    }
+    (points.clamp(0, 100) as u8, reasons)
 }
 
 /// Runs every rule over one business and returns the lead to save.
 pub fn build_lead(job_id: &str, listing: BusinessListing, audit: Option<&WebsiteAudit>, emails: &[String]) -> Lead {
+    // A social page or directory listing is not a website: its "audit" means nothing.
+    let audit = audit.filter(|_| listing.has_website());
     let meta = meta_advice(&listing, audit);
+    let site_kind = listing.site_kind();
+    let phone_kind = listing.phone.as_deref().map_or(PhoneKind::Unknown, classify_phone);
+    let email = pick_best_email(emails, listing.website.as_deref());
+    let mut website_improvements = audit.map(|a| a.issues.clone()).unwrap_or_default();
+    if site_kind == SiteKind::FreeBuilder {
+        website_improvements.insert(0, FREE_BUILDER_ISSUE.to_string());
+    }
+    let (score, score_reasons) = lead_score(&listing, audit, phone_kind, email.is_some());
     Lead {
         id: 0,
         job_id: job_id.to_string(),
-        phone_kind: listing.phone.as_deref().map_or(PhoneKind::Unknown, classify_phone),
-        email: pick_best_email(emails, listing.website.as_deref()),
+        phone_kind,
+        email,
         website_needed_reasons: website_needed_reasons(&listing),
-        website_improvements: if listing.has_website() { audit.map(|a| a.issues.clone()).unwrap_or_default() } else { Vec::new() },
-        priority: priority(&listing, audit, &meta),
+        website_improvements,
+        priority: Priority::from_score(score),
+        site_kind,
+        score,
+        score_reasons,
         meta,
         status: LeadStatus::New,
         notes: String::new(),
@@ -185,6 +280,42 @@ pub fn build_lead(job_id: &str, listing: BusinessListing, audit: Option<&Website
         follow_up_on: None,
         listing,
     }
+}
+
+/// Re-runs the rules over a saved lead, from what was stored when it was crawled.
+/// Keeps everything the team did with it (status, notes, owner, follow-up).
+pub fn rescore(lead: &Lead) -> Lead {
+    let has_reason = |text: &str| lead.meta.reasons.iter().any(|r| r.starts_with(text));
+    let issues: Vec<String> = lead.website_improvements.iter().filter(|i| i.as_str() != FREE_BUILDER_ISSUE).cloned().collect();
+    let audit = WebsiteAudit {
+        reachable: !issues.iter().any(|i| i == UNREACHABLE),
+        has_meta_pixel: !has_reason("No Meta Pixel"),
+        has_facebook: !has_reason("No Facebook page"),
+        has_instagram: !has_reason("No Instagram profile"),
+        has_analytics: !issues.iter().any(|i| i.starts_with("No Google Analytics")),
+        issues,
+    };
+    let emails: Vec<String> = lead.email.iter().map(|e| e.address.clone()).collect();
+    let fresh = build_lead(&lead.job_id, lead.listing.clone(), Some(&audit), &emails);
+    Lead {
+        id: lead.id,
+        status: lead.status,
+        notes: lead.notes.clone(),
+        created_at: lead.created_at,
+        assigned_to: lead.assigned_to,
+        assigned_name: lead.assigned_name.clone(),
+        follow_up_on: lead.follow_up_on,
+        ..fresh
+    }
+}
+
+/// Re-scores every saved lead analysed under older rules. Returns how many changed.
+pub fn rescore_saved(repo: &dyn LeadRepository) -> anyhow::Result<usize> {
+    let old = repo.leads_to_rescore(SCORE_VERSION)?;
+    for lead in &old {
+        repo.save_analysis(&rescore(lead), SCORE_VERSION)?;
+    }
+    Ok(old.len())
 }
 
 #[cfg(test)]
@@ -262,13 +393,13 @@ mod tests {
         let audit = audit_website(GOOD_SITE, None, "https://smile.in/", 1200, 2026);
         let meta = meta_advice(&l, Some(&audit));
         assert!(!meta.needed, "{:?}", meta.reasons);
-        assert_eq!(priority(&l, Some(&audit), &meta), Priority::Cold);
+        assert_eq!(build_lead("job", l, Some(&audit), &[]).priority, Priority::Cold, "a well-built site is not worth calling");
     }
 
     #[test]
-    fn no_website_lead_is_hot_and_needs_meta() {
+    fn no_website_lead_needs_meta() {
         let lead = build_lead("job", listing(None, 4.0, 10), None, &[]);
-        assert_eq!(lead.priority, Priority::Hot);
+        assert_eq!(lead.priority, Priority::Warm, "no website but only 10 reviews: {:?}", lead.score_reasons);
         assert!(lead.meta.needed);
         assert_eq!(lead.meta.reasons[0], "No website — Facebook/Instagram ads are the fastest way to get enquiries");
         assert_eq!(lead.phone_kind, PhoneKind::Mobile);
@@ -281,5 +412,105 @@ mod tests {
         let lead = build_lead("job", listing(Some("https://dead.in"), 4.0, 100), Some(&audit), &[]);
         assert_eq!(lead.priority, Priority::Hot);
         assert_eq!(lead.website_improvements, vec![UNREACHABLE]);
+    }
+
+    fn bare_audit() -> WebsiteAudit {
+        audit_website("<html><body>hi</body></html>", None, "http://x.in/", 4000, 2026)
+    }
+
+    #[test]
+    fn established_business_without_website_is_hot() {
+        let lead = build_lead("job", listing(None, 4.8, 136), None, &[]);
+        assert_eq!((lead.score, lead.priority), (70, Priority::Hot), "{:?}", lead.score_reasons);
+        assert_eq!(lead.score_reasons[0], "+40 No website");
+    }
+
+    #[test]
+    fn social_page_counts_as_no_website_and_is_not_audited() {
+        let l = listing(Some("https://www.facebook.com/omtailors"), 4.7, 60);
+        let lead = build_lead("job", l, Some(&bare_audit()), &[]);
+        assert_eq!(lead.site_kind, SiteKind::Social);
+        assert!(lead.website_improvements.is_empty(), "a Facebook page isn't audited");
+        assert!(lead.website_needed_reasons[0].contains("Facebook page"), "{:?}", lead.website_needed_reasons);
+        assert!(!lead.meta.reasons.iter().any(|r| r == "No Facebook page linked"));
+        assert_eq!(lead.score_reasons[0], "+40 Only a Facebook page, no website");
+        assert_eq!(lead.priority, Priority::Hot);
+        assert!(!lead.listing.has_website());
+    }
+
+    #[test]
+    fn free_builder_site_is_flagged() {
+        let l = listing(Some("https://perfect-mens.grexa.site/"), 5.0, 76);
+        let lead = build_lead("job", l, Some(&audit_website(GOOD_SITE, None, "https://perfect-mens.grexa.site/", 900, 2026)), &[]);
+        assert_eq!(lead.site_kind, SiteKind::FreeBuilder);
+        assert_eq!(lead.website_improvements[0], FREE_BUILDER_ISSUE);
+        assert!(lead.score_reasons.contains(&"+25 Free builder site, no own domain".to_string()), "{:?}", lead.score_reasons);
+        assert_eq!(lead.priority, Priority::Warm);
+    }
+
+    #[test]
+    fn chains_and_giants_score_low_even_with_problems() {
+        let l = listing(Some("https://www.khenidentalcare.com/locations/swastik-plaza/"), 4.9, 1839);
+        let lead = build_lead("job", l, Some(&bare_audit()), &["smile@khenidentalcare.com".to_string()]);
+        assert!(lead.score_reasons.iter().any(|r| r.starts_with("-20 Very large business")));
+        assert!(lead.score_reasons.iter().any(|r| r.starts_with("-15 Website lists several branches")));
+        assert_eq!(lead.priority, Priority::Cold, "{:?}", lead.score_reasons);
+    }
+
+    #[test]
+    fn many_small_problems_dont_make_a_lead_hot() {
+        // The old rule made any site with 5+ problems Hot; cosmetic ones now count little.
+        let html = r#"<html><head><title>x</title><meta name="viewport" content="w"></head><body><h1>x</h1>
+            <a href="tel:1">c</a><form></form><img><img><img></body></html>"#;
+        let lead = build_lead("job", listing(Some("https://ok.in"), 4.5, 40), Some(&audit_website(html, None, "https://ok.in", 900, 2026)), &[]);
+        assert!(lead.website_improvements.len() >= 5);
+        assert_ne!(lead.priority, Priority::Hot, "{:?}", lead.score_reasons);
+    }
+
+    #[test]
+    fn no_phone_costs_points_and_score_stays_in_range() {
+        let mut l = listing(None, 1.0, 0);
+        l.phone = None;
+        let lead = build_lead("job", l, None, &[]);
+        assert!(lead.score_reasons.contains(&"-15 No phone number listed".to_string()));
+        assert!(lead.score <= 100);
+        assert_eq!(lead.priority, Priority::Cold);
+    }
+
+    #[test]
+    fn saved_leads_are_rescored_once() {
+        use crate::application::ports::{LeadFilter, LeadRepository};
+        use crate::domain::job::CrawlJob;
+        use crate::infrastructure::sqlite_repo::SqliteLeadRepository;
+        let repo = SqliteLeadRepository::in_memory().unwrap();
+        let job = CrawlJob::new("tailor", "Surat", 5);
+        repo.create_job(&job).unwrap();
+        let mut lead = build_lead(&job.id, listing(Some("https://facebook.com/omtailors"), 4.8, 136), None, &[]);
+        let id = repo.save_lead(&lead).unwrap().id;
+        lead.id = id;
+        lead.score = 0;
+        repo.save_analysis(&lead, 0).unwrap(); // as if saved by the old rules
+        assert_eq!(rescore_saved(&repo).unwrap(), 1);
+        assert_eq!(rescore_saved(&repo).unwrap(), 0, "already current");
+        let saved = repo.list_leads(&LeadFilter::default()).unwrap().remove(0);
+        assert_eq!((saved.score, saved.site_kind), (70, SiteKind::Social));
+    }
+
+    #[test]
+    fn rescore_rebuilds_from_saved_fields_and_keeps_the_teams_work() {
+        // A lead saved by the old rules: a Facebook link that was "audited" as a website.
+        let mut old = build_lead("job", listing(Some("https://example-dental.in"), 4.6, 120), Some(&bare_audit()), &[]);
+        old.listing.website = Some("https://facebook.com/smile".into());
+        old.status = LeadStatus::Interested;
+        old.notes = "call after 5".into();
+        old.id = 7;
+        let fresh = rescore(&old);
+        assert_eq!((fresh.id, fresh.status, fresh.notes.as_str()), (7, LeadStatus::Interested, "call after 5"));
+        assert_eq!(fresh.site_kind, SiteKind::Social);
+        assert!(fresh.website_improvements.is_empty());
+        assert_eq!(fresh.priority, Priority::Hot);
+        // Rescoring a lead the new rules made gives the same result.
+        let again = rescore(&fresh);
+        assert_eq!((again.score, &again.score_reasons, &again.website_improvements), (fresh.score, &fresh.score_reasons, &fresh.website_improvements));
     }
 }

@@ -123,7 +123,7 @@
     <section class="panel">
       <h2>My leads <small id="mineCount"></small></h2>
       <table>
-        <thead><tr><th>Business</th><th>Contact</th><th>Priority</th><th>Status</th><th>Notes</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Business</th><th>Contact</th><th>Score</th><th>Status</th><th>Notes</th><th>Actions</th></tr></thead>
         <tbody id="mine"></tbody>
       </table>
     </section>
@@ -141,7 +141,7 @@
       <span id="poolCount" class="help"></span>
     </div>
     <table style="margin-top:10px">
-      <thead><tr><th>Business</th><th>Website</th><th>Contact</th><th>Meta ads</th><th>Priority</th><th id="poolAssignedHead">Worked by</th><th></th></tr></thead>
+      <thead><tr><th>Business</th><th>Website</th><th>Contact</th><th>Meta ads</th><th>Score</th><th id="poolAssignedHead">Worked by</th><th></th></tr></thead>
       <tbody id="pool"></tbody>
     </table>
   </section>
@@ -307,6 +307,16 @@ const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const PHONE = { mobile: 'Private (mobile)', landline: 'Company (landline)', toll_free: 'Company (toll-free)', unknown: '' };
+const SITE = { none: 'No website', social: 'Social page only', directory: 'Directory listing only', free_builder: 'Free builder site', own: 'Own website' };
+const realSite = l => l.site_kind === 'own' || l.site_kind === 'free_builder';
+const scoreBadge = l => `<span class="badge ${l.priority}" title="${esc(l.score_reasons.join('\n'))}">${l.score} · ${cap(l.priority)}</span>`;
+function websiteCell(l) {
+  if (!l.website) return '<span class="badge no">No website</span>';
+  const link = `<a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${esc(hostOf(l.website))}</a>`;
+  if (!realSite(l)) return `<span class="badge no">${SITE[l.site_kind]}</span><small>${link}</small>`;
+  const n = l.website_improvements.length;
+  return `${link}<small>${l.site_kind === 'free_builder' ? 'Free builder · ' : ''}${n} issue${n === 1 ? '' : 's'}</small>`;
+}
 const STATUSES = ['new', 'contacted', 'interested', 'won', 'lost'];
 const KINDS = ['login', 'logout', 'login_failed', 'crawl_requested', 'lead_claimed', 'lead_released', 'lead_reassigned', 'call_started',
   'call_logged', 'email_sent', 'email_failed', 'status_changed', 'note_changed', 'excel_downloaded', 'user_created', 'user_disabled',
@@ -451,7 +461,7 @@ async function loadMine() {
   $('#mine').innerHTML = mine.length ? mine.map(l => `<tr class="lead${due.includes(l) ? ' due' : ''}">
       <td>${businessCell(l)}${l.website ? `<small><a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${esc(hostOf(l.website))}</a></small>` : '<small><span class="badge no">No website</span></small>'}</td>
       <td>${contactCell(l)}</td>
-      <td><span class="badge ${l.priority}">${cap(l.priority)}</span></td>
+      <td>${scoreBadge(l)}</td>
       <td><select data-id="${l.id}" class="status" aria-label="Status">${STATUSES.map(s => `<option value="${s}" ${s === l.status ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
           ${l.follow_up_on ? `<small>Call back ${esc(l.follow_up_on)}</small>` : ''}</td>
       <td class="notes"><input data-id="${l.id}" class="note" value="${esc(l.notes)}" placeholder="Add note…" maxlength="2000" aria-label="Notes"></td>
@@ -473,11 +483,10 @@ async function loadPool() {
   const team = users.filter(u => u.active);
   $('#pool').innerHTML = leads.length ? leads.map(l => `<tr class="lead">
       <td>${businessCell(l)}</td>
-      <td>${l.website ? `<a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${esc(hostOf(l.website))}</a><small>${l.website_improvements.length} issues</small>`
-                      : '<span class="badge no">No website</span>'}</td>
+      <td>${websiteCell(l)}</td>
       <td>${contactCell(l)}</td>
       <td><span class="badge ${l.meta.needed ? 'yes' : 'no'}">${l.meta.needed ? 'Needed' : 'No'}</span></td>
-      <td><span class="badge ${l.priority}">${cap(l.priority)}</span></td>
+      <td>${scoreBadge(l)}</td>
       ${admin ? `<td><select data-assign="${l.id}" aria-label="Worked by"><option value="">Unclaimed</option>${team.map(u =>
           `<option value="${u.id}" ${u.id === l.assigned_to ? 'selected' : ''}>${esc(u.display_name)}</option>`).join('')}</select></td>` : ''}
       <td class="actions">${l.assigned_to == null ? `<button data-claim="${l.id}">Claim</button>` : ''}<button class="ghost" data-detail="${l.id}">Details</button></td>
@@ -534,12 +543,13 @@ async function showDetail(id) {
   if (!l) return;
   $('#detailBody').innerHTML = `
     <h3>${esc(l.name)}</h3>
-    <div>${esc(l.category || '')} · <span class="badge ${l.priority}">${cap(l.priority)}</span>${l.assigned_name ? ` · worked by ${esc(l.assigned_name)}` : ''}</div>
+    <div>${esc(l.category || '')} · ${scoreBadge(l)} · ${SITE[l.site_kind]}${l.assigned_name ? ` · worked by ${esc(l.assigned_name)}` : ''}</div>
     <p>${esc(l.address || '')}<br>${esc(l.phone || 'No phone')} ${l.phone ? `(${PHONE[l.phone_kind]})` : ''}<br>
        ${l.email ? `${esc(l.email.address)} (${l.email.kind === 'work' ? 'Work' : 'Gmail/Personal'})<br>` : ''}
        <a href="${esc(safeUrl(l.maps_url))}" target="_blank" rel="noopener">Open in Google Maps</a>
-       ${l.website ? ` · <a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">Website</a>` : ''}</p>
-    ${l.website ? `<h4>Website improvements</h4>${list(l.website_improvements)}` : `<h4>Why they need a website</h4>${list(l.website_needed_reasons)}`}
+       ${l.website ? ` · <a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${realSite(l) ? 'Website' : 'Listed link'}</a>` : ''}</p>
+    <h4>Why this score (${l.score}/100)</h4>${list(l.score_reasons)}
+    ${realSite(l) ? `<h4>Website improvements</h4>${list(l.website_improvements)}` : `<h4>Why they need a website</h4>${list(l.website_needed_reasons)}`}
     <h4>Meta marketing: ${l.meta.needed ? 'needed' : 'not needed'}</h4>${list(l.meta.reasons)}
     <h4>Timeline</h4><div id="timeline" class="help">Loading…</div>`;
   $('#detail').showModal();

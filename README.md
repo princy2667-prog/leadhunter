@@ -81,8 +81,23 @@ How the work is split:
 
 | Sheet | Rows | Columns |
 |---|---|---|
-| **All Leads - Analysis** | every business | name, category, website, *why they need a website*, *website improvements*, email + **Work / Gmail-Personal**, **needs Meta marketing** + reasons, phone, rating, reviews, Hot/Warm/Cold priority, Maps link |
-| **No Website - Call List** | businesses with no website | name, phone, **number type** (Private mobile / Company landline / toll-free), category, address, rating, reviews, Maps link |
+| **All Leads - Analysis** | every business, best score first | name, category, **website type**, website, *why they need a website*, *website improvements*, email + **Work / Gmail-Personal**, **needs Meta marketing** + reasons, phone, rating, reviews, Hot/Warm/Cold, **score** + *why this score*, Maps link |
+| **No Website - Call List** | businesses with no real website (none, a social page, or a directory listing) | name, phone, **number type** (Private mobile / Company landline / toll-free), category, address, rating, reviews, score, listed link, Maps link |
+
+**Website type.** The "website" on a Maps listing is often not one. A Facebook/Instagram/WhatsApp/Linktree link
+counts as *Social page only* and a JustDial/Practo/IndiaMART listing as *Directory listing only*: both are treated as
+no website and not audited. Sites on free builder subdomains (business.site, wixsite.com, grexa.site, blogspot...)
+are *Free builder site*, flagged as an upgrade opportunity. Lists live in `src/domain/site.rs`.
+
+**Score (0-100).** Every lead gets points with a reason for each, shown in the dashboard and the Excel file:
+need (no website +40, social page only +40, directory only +35, broken site +35, free builder +25, site problems up
+to +30 weighted by how much they matter, no Meta Pixel +5), fit (reviews up to +15, rating ≥4 +5, mobile number +10,
+company number +5, email +5) and penalties (no phone −15, rating under 3.5 −5, 1000+ reviews −20, a site listing
+several branches −15). **Hot** is 65+, **Warm** 45-64, **Cold** below 45. When the rules change, saved leads are
+re-scored automatically the next time the app starts (their status, notes and owner are kept).
+
+**One lead per business.** A business is saved once, by its Google Maps place, however many crawls find it. Finding
+it again refreshes its details and adds it to that crawl's list and Excel file, without touching who is working it.
 
 Website audit checks: HTTPS, mobile viewport, load time, title, meta description, H1, image alt text,
 click-to-call, WhatsApp button, contact form, Google Analytics / Tag Manager, schema.org, copyright year.

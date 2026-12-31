@@ -78,6 +78,13 @@ pub struct Stats {
     pub won: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedLead {
+    pub id: i64,
+    /// False when the business was already saved, by this crawl or an earlier one.
+    pub new: bool,
+}
+
 pub trait LeadRepository: Send + Sync {
     fn create_job(&self, job: &CrawlJob) -> Result<()>;
     fn set_job_status(&self, id: &str, status: JobStatus, error: Option<&str>) -> Result<()>;
@@ -87,8 +94,14 @@ pub trait LeadRepository: Send + Sync {
     fn fail_unfinished_jobs(&self) -> Result<usize>;
     fn get_job(&self, id: &str) -> Result<Option<CrawlJob>>;
     fn list_jobs(&self) -> Result<Vec<CrawlJob>>;
-    /// Returns the new id, or `None` when the same place is already saved for this job.
-    fn insert_lead(&self, lead: &Lead) -> Result<Option<i64>>;
+    /// Saves a crawled lead. A business is stored once, by its Google Maps place: finding it again
+    /// (in this crawl or a later one) refreshes its listing and analysis, links it to this crawl, and keeps
+    /// everything the team did with it (status, notes, owner, follow-up).
+    fn save_lead(&self, lead: &Lead) -> Result<SavedLead>;
+    /// Leads analysed by an older version of the rules than `version`.
+    fn leads_to_rescore(&self, version: u32) -> Result<Vec<Lead>>;
+    /// Stores a lead's re-run analysis (score, reasons, website type...) and marks it as `version`.
+    fn save_analysis(&self, lead: &Lead, version: u32) -> Result<()>;
     fn get_lead(&self, id: i64) -> Result<Option<Lead>>;
     fn list_leads(&self, filter: &LeadFilter) -> Result<Vec<Lead>>;
     /// Returns false when no lead has this id.

@@ -36,7 +36,12 @@ fn open_db(data_dir: &std::path::Path) -> Result<Arc<SqliteLeadRepository>> {
 }
 
 fn open_repo(settings: &Settings) -> Result<Arc<SqliteLeadRepository>> {
-    open_db(&settings.data_dir)
+    let repo = open_db(&settings.data_dir)?;
+    let rescored = crate::application::analyzer::rescore_saved(&*repo)?;
+    if rescored > 0 {
+        tracing::info!(rescored, "re-scored saved leads with the current rules");
+    }
+    Ok(repo)
 }
 
 /// At a terminal: asks twice without echoing. Piped (scripts, setup tools): reads one line from stdin.

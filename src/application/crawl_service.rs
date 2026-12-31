@@ -19,6 +19,7 @@ use super::contact::extract_emails;
 use super::politeness::{is_transient, with_retries, Throttle};
 use super::ports::{Blocked, LeadFilter, LeadRepository, LeadSource, ReportWriter, SiteFetcher};
 use crate::domain::job::{CrawlJob, JobStatus};
+use crate::domain::listing::place_key;
 
 /// Extra attempts for a place page and for a business website.
 const LISTING_RETRIES: u32 = 2;
@@ -87,7 +88,7 @@ impl CrawlService {
             .search(&job.niche, &job.city, job.limit as usize)
             .await?
             .into_iter()
-            .filter(|u| seen.insert(u.clone()))
+            .filter(|u| seen.insert(place_key(u)))
             .collect();
         urls.truncate(job.limit as usize);
         if urls.is_empty() {
@@ -183,7 +184,8 @@ impl CrawlService {
         let listing = listing?;
         stats.lock().unwrap().listings_read += 1;
 
-        let (audit, emails) = match listing.website.clone().filter(|w| !w.trim().is_empty()) {
+        // Social pages and directory listings aren't the business's site: nothing to audit there.
+        let (audit, emails) = match listing.website.clone().filter(|_| listing.has_website()) {
             None => {
                 stats.lock().unwrap().no_website += 1;
                 (None, Vec::new())
@@ -217,7 +219,7 @@ impl CrawlService {
             stats.lock().unwrap().emails_found += 1;
         }
         tracing::info!(name = %lead.listing.name, priority = lead.priority.as_str(), "lead saved");
-        self.repo.insert_lead(&lead)?;
+        self.repo.save_lead(&lead)?;
         Ok(true)
     }
 }

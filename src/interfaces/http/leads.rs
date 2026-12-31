@@ -251,18 +251,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_place_claimed_elsewhere_is_refused() {
+    async fn same_place_from_another_search_stays_with_its_owner() {
         let app = TestApp::new();
         let (_, ravi) = app.login("ravi", Role::Employee).await;
         let (_, sita) = app.login("sita", Role::Employee).await;
-        // Two crawls found the same clinic: two leads, one Google Maps place.
         let first = app.leads(&[("Smile", None, None)])[0];
-        let second = app.leads(&[("Smile", None, None)])[0];
         assert_eq!(app.call(&ravi, Method::POST, &format!("/api/leads/{first}/claim"), None).await.0, StatusCode::OK);
+        // A second crawl finds the same clinic: it is the same lead, still Ravi's.
+        let second = app.leads(&[("Smile", None, None)])[0];
+        assert_eq!(second, first);
         let (status, err) = app.call(&sita, Method::POST, &format!("/api/leads/{second}/claim"), None).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(err["error"], "RAVI is already working this business from another search");
-        assert_eq!(app.call(&ravi, Method::POST, &format!("/api/leads/{second}/claim"), None).await.0, StatusCode::OK, "same person may");
+        assert_eq!(err["error"], "Already claimed by RAVI");
     }
 
     #[tokio::test]
@@ -431,7 +431,7 @@ mod tests {
                 let job = CrawlJob::new("dentist", "Surat", 5);
                 app.repo.create_job(&job).unwrap();
                 let listing = BusinessListing { name: "Smile".into(), maps_url: url.to_string(), ..Default::default() };
-                app.repo.insert_lead(&build_lead(&job.id, listing, None, &[])).unwrap().unwrap()
+                app.repo.save_lead(&build_lead(&job.id, listing, None, &[])).unwrap().id
             })
             .collect();
         assert_eq!(app.call(&ravi, Method::POST, &format!("/api/leads/{}/claim", ids[0]), None).await.0, StatusCode::OK);

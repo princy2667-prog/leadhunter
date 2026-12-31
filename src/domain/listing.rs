@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+use super::site::{classify_site, SiteKind};
+
+/// Stable id of a Google Maps place: the `0x…:0x…` feature id inside its URL. Ads and organic
+/// results link the same place with slightly different coordinates, so compare this.
+pub fn place_key(url: &str) -> String {
+    static ID_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"!1s(0x[0-9a-f]+:0x[0-9a-f]+)").unwrap());
+    ID_RE.captures(url).map_or_else(|| url.to_string(), |c| c[1].to_string())
+}
+
 /// A business as read from its Google Maps listing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BusinessListing {
@@ -14,8 +24,18 @@ pub struct BusinessListing {
 }
 
 impl BusinessListing {
+    /// What the listed website really is (own site, free builder, social page, directory...).
+    pub fn site_kind(&self) -> SiteKind {
+        classify_site(self.website.as_deref())
+    }
+
+    /// True only for a real website: a Facebook page or a JustDial listing does not count.
     pub fn has_website(&self) -> bool {
-        self.website.as_deref().is_some_and(|w| !w.trim().is_empty())
+        self.site_kind().is_real_site()
+    }
+
+    pub fn place_key(&self) -> String {
+        place_key(&self.maps_url)
     }
 
     pub fn reviews(&self) -> u32 {

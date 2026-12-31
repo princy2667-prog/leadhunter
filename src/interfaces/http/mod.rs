@@ -209,8 +209,13 @@ mod tests {
         let id = app.leads(&[("Smile", None, None)])[0];
         let job_id = app.repo.get_lead(id).unwrap().unwrap().job_id;
 
-        let (_, leads) = app.call(&cookie, Method::GET, &format!("/api/leads?job_id={job_id}&has_website=no&priority=hot"), None).await;
+        // No website, phone or reviews: needed, but a weak prospect.
+        let (_, leads) = app.call(&cookie, Method::GET, &format!("/api/leads?job_id={job_id}&has_website=no&priority=cold"), None).await;
         assert_eq!(leads[0]["name"], "Smile");
+        assert_eq!(leads[0]["site_kind"], "none");
+        assert!(leads[0]["score"].is_u64() && leads[0]["score_reasons"][0] == "+40 No website", "{leads}");
+        let (_, hot) = app.call(&cookie, Method::GET, &format!("/api/leads?job_id={job_id}&priority=hot"), None).await;
+        assert!(hot.as_array().unwrap().is_empty());
         let (status, _) = app.call(&cookie, Method::PATCH, &format!("/api/leads/{id}"), Some(json!({"status": "won", "notes": "paid"}))).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, stats) = app.call(&cookie, Method::GET, "/api/stats", None).await;

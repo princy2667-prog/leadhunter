@@ -256,13 +256,7 @@ pub fn normalize_place_url(url: &str) -> String {
     url.split('?').next().unwrap_or(url).to_string()
 }
 
-/// Stable id of a place: the `0x…:0x…` feature id inside the URL. Ads and organic
-/// results link the same place with slightly different coordinates, so compare this.
-pub fn place_key(url: &str) -> String {
-    static ID_RE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"!1s(0x[0-9a-f]+:0x[0-9a-f]+)").unwrap());
-    ID_RE.captures(url).map_or_else(|| url.to_string(), |c| c[1].to_string())
-}
+pub use crate::domain::listing::place_key;
 
 /// Maps sometimes links websites through `google.com/url?q=<real url>`.
 pub fn unwrap_google_redirect(href: &str) -> String {

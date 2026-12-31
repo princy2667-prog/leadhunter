@@ -1,5 +1,6 @@
 //! Writes one workbook per crawl:
-//! sheet 1 "All Leads - Analysis", sheet 2 "No Website - Call List".
+//! sheet 1 "All Leads - Analysis", sheet 2 "No Website - Call List" (no real website: none, a social page
+//! or a directory listing). Rows come best score first.
 
 use std::path::PathBuf;
 
@@ -17,15 +18,16 @@ pub const SHEET_ANALYSIS: &str = "All Leads - Analysis";
 pub const SHEET_CALL_LIST: &str = "No Website - Call List";
 
 const ANALYSIS_COLUMNS: &[(&str, f64)] = &[
-    ("Business Name", 28.0), ("Category", 18.0), ("Has Website", 10.0), ("Website", 30.0),
+    ("Business Name", 28.0), ("Category", 18.0), ("Website Type", 16.0), ("Website", 30.0),
     ("Why They Need a Website", 55.0), ("Website Improvements", 55.0), ("Email", 30.0), ("Email Type", 15.0),
     ("Needs Meta Marketing", 12.0), ("Meta Marketing Reasons", 48.0), ("Phone", 18.0), ("WhatsApp", 14.0), ("Rating", 8.0),
-    ("Reviews", 9.0), ("Priority", 9.0), ("Google Maps Link", 16.0),
+    ("Reviews", 9.0), ("Priority", 9.0), ("Score", 7.0), ("Why This Score", 48.0), ("Google Maps Link", 16.0),
 ];
 
 const CALL_LIST_COLUMNS: &[(&str, f64)] = &[
     ("Business Name", 30.0), ("Phone", 18.0), ("Number Type", 20.0), ("WhatsApp", 14.0), ("Category", 20.0),
-    ("Address", 45.0), ("Rating", 8.0), ("Reviews", 9.0), ("Coordinates", 22.0), ("Google Maps Link", 16.0),
+    ("Address", 45.0), ("Rating", 8.0), ("Reviews", 9.0), ("Score", 7.0), ("Listed Link", 28.0), ("Coordinates", 22.0),
+    ("Google Maps Link", 16.0),
 ];
 
 pub struct ExcelReportWriter {
@@ -132,7 +134,7 @@ fn write_analysis(ws: &mut Worksheet, leads: &[Lead], s: &Styles) -> Result<()> 
         let c = &s.cell;
         text(ws, r, 0, Some(&l.name), c)?;
         text(ws, r, 1, l.category.as_deref(), c)?;
-        text(ws, r, 2, Some(if l.has_website() { "Yes" } else { "No" }), c)?;
+        text(ws, r, 2, Some(lead.site_kind.label()), c)?;
         link(ws, r, 3, l.website.as_deref(), None, c)?;
         text(ws, r, 4, Some(&bullets(&lead.website_needed_reasons)), c)?;
         text(ws, r, 5, Some(&bullets(&lead.website_improvements)), c)?;
@@ -145,7 +147,9 @@ fn write_analysis(ws: &mut Worksheet, leads: &[Lead], s: &Styles) -> Result<()> 
         number(ws, r, 12, l.rating, c)?;
         number(ws, r, 13, l.review_count.map(f64::from), c)?;
         text(ws, r, 14, Some(lead.priority.label()), s.priority(lead.priority))?;
-        link(ws, r, 15, Some(&l.maps_url), Some("Open in Maps"), c)?;
+        number(ws, r, 15, Some(f64::from(lead.score)), s.priority(lead.priority))?;
+        text(ws, r, 16, Some(&bullets(&lead.score_reasons)), c)?;
+        link(ws, r, 17, Some(&l.maps_url), Some("Open in Maps"), c)?;
     }
     ws.autofilter(0, 0, leads.len() as u32, ANALYSIS_COLUMNS.len() as u16 - 1)?;
     Ok(())
@@ -166,8 +170,10 @@ fn write_call_list(ws: &mut Worksheet, leads: &[&Lead], s: &Styles) -> Result<()
         text(ws, r, 5, l.address.as_deref(), c)?;
         number(ws, r, 6, l.rating, c)?;
         number(ws, r, 7, l.review_count.map(f64::from), c)?;
-        text(ws, r, 8, l.coordinates().map(|(lat, lng)| format!("{lat:.6}, {lng:.6}")).as_deref(), c)?;
-        link(ws, r, 9, Some(&l.maps_url), Some("Open in Maps"), c)?;
+        number(ws, r, 8, Some(f64::from(lead.score)), s.priority(lead.priority))?;
+        link(ws, r, 9, l.website.as_deref(), None, c)?;
+        text(ws, r, 10, l.coordinates().map(|(lat, lng)| format!("{lat:.6}, {lng:.6}")).as_deref(), c)?;
+        link(ws, r, 11, Some(&l.maps_url), Some("Open in Maps"), c)?;
     }
     ws.autofilter(0, 0, leads.len() as u32, CALL_LIST_COLUMNS.len() as u16 - 1)?;
     Ok(())

@@ -113,7 +113,7 @@ impl TestApp {
                     ..Default::default()
                 };
                 let emails: Vec<String> = email.iter().map(|e| e.to_string()).collect();
-                self.repo.insert_lead(&build_lead(&job.id, listing, None, &emails)).unwrap().unwrap()
+                self.repo.save_lead(&build_lead(&job.id, listing, None, &emails)).unwrap().id
             })
             .collect()
     }
