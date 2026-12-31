@@ -1,0 +1,21 @@
+# Build output
+/target
+
+# Private data: never publish leads, accounts, sessions or reports
+/data/
+/output/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.xlsx
+*.log
+
+# Secrets and local settings
+.env
+.env.*
+/tools/
+
+# Local agent work notes
+.superpowers/
+.claude/

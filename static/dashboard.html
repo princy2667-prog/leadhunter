@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeadHunter</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e5e7eb; --brand:#1f4e78;
+          --hot:#c2410c; --hot-bg:#fde7da; --warm:#a16207; --warm-bg:#fef3c7; --cold:#4b5563; --cold-bg:#eceef1; --ok:#15803d; --due-bg:#fff7e6; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--brand); color:#fff; padding:14px 24px; display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; }
+  header span { opacity:.8; }
+  header .who { margin-left:auto; display:flex; gap:10px; align-items:center; opacity:1; }
+  header .who button { background:transparent; border-color:rgba(255,255,255,.6); padding:4px 10px; }
+  nav.tabs { display:flex; gap:4px; padding:0 24px; background:#fff; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  nav.tabs button { background:none; border:none; border-bottom:3px solid transparent; border-radius:0; color:var(--muted); padding:12px 14px; font-weight:600; }
+  nav.tabs button.on { color:var(--brand); border-bottom-color:var(--brand); }
+  main { padding:20px 24px; max-width:1500px; margin:0 auto; display:grid; gap:18px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card b { display:block; font-size:26px; font-variant-numeric:tabular-nums; }
+  .card small { color:var(--muted); }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; overflow:auto; }
+  .panel h2 { margin:0 0 12px; font-size:16px; }
+  .panel h2 small { font-weight:400; color:var(--muted); margin-left:6px; }
+  form.row, .filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  input, select, button, textarea { font:inherit; padding:7px 10px; border:1px solid #cfd4dc; border-radius:7px; background:#fff; color:inherit; }
+  button { background:var(--brand); color:#fff; border-color:var(--brand); cursor:pointer; }
+  button.ghost, a.btn { background:#fff; color:var(--brand); border:1px solid var(--brand); }
+  a.btn { display:inline-block; padding:5px 10px; border-radius:7px; text-decoration:none; font-weight:500; }
+  a.btn.off, button:disabled { opacity:.45; cursor:default; pointer-events:none; }
+  .msg { margin:8px 0 0; min-height:1.2em; color:var(--muted); }
+  .msg.err { color:#b91c1c; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; white-space:nowrap; }
+  td small { color:var(--muted); display:block; }
+  td.num { font-variant-numeric:tabular-nums; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap; }
+  .hot { background:var(--hot-bg); color:var(--hot); } .warm { background:var(--warm-bg); color:var(--warm); } .cold { background:var(--cold-bg); color:var(--cold); }
+  .yes { background:#dcfce7; color:var(--ok); } .no { background:var(--cold-bg); color:var(--cold); }
+  .st-running, .st-queued { background:#dbeafe; color:#1d4ed8; } .st-done { background:#dcfce7; color:var(--ok); } .st-failed { background:#fee2e2; color:#b91c1c; }
+  .bar { height:6px; background:var(--line); border-radius:99px; width:120px; overflow:hidden; margin-top:4px; }
+  .bar i { display:block; height:100%; background:var(--brand); }
+  .err-text { color:#b91c1c; font-size:12px; max-width:380px; }
+  td.notes input { width:170px; }
+  td.actions { white-space:nowrap; }
+  td.actions > * { margin:0 2px 4px 0; }
+  tr.lead:hover { background:#fafbfc; }
+  tr.due { background:var(--due-bg); }
+  a { color:var(--brand); }
+  .empty { color:var(--muted); text-align:center; padding:24px; }
+  dialog { border:none; border-radius:12px; max-width:720px; width:92vw; padding:0; box-shadow:0 20px 50px rgba(0,0,0,.25); }
+  dialog .body { padding:20px 22px; max-height:80vh; overflow:auto; }
+  dialog h3 { margin:0 0 4px; } dialog h4 { margin:16px 0 6px; font-size:13px; color:var(--muted); text-transform:uppercase; }
+  dialog ul { margin:0; padding-left:20px; }
+  dialog .foot { padding:12px 22px; border-top:1px solid var(--line); text-align:right; display:flex; gap:8px; justify-content:flex-end; }
+  .stack { display:grid; gap:10px; }
+  .stack label { display:grid; gap:4px; font-weight:500; }
+  textarea { width:100%; min-height:220px; resize:vertical; }
+  .login { max-width:360px; margin:12vh auto; }
+  .login h1 { color:var(--brand); margin:0 0 4px; }
+  .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .split { display:grid; grid-template-columns:240px 1fr; gap:18px; }
+  .split ul { list-style:none; margin:0; padding:0; display:grid; gap:4px; }
+  .split li button { width:100%; text-align:left; background:#fff; color:var(--ink); border-color:var(--line); }
+  .split li button.on { border-color:var(--brand); color:var(--brand); font-weight:600; }
+  .help { color:var(--muted); font-size:13px; }
+  .help code { background:var(--cold-bg); padding:1px 5px; border-radius:4px; }
+  .timeline { list-style:none; padding:0; margin:0; }
+  .timeline li { padding:6px 0; border-bottom:1px solid var(--line); }
+  .timeline time { color:var(--muted); font-size:12px; margin-right:6px; }
+  @media (max-width:800px) { .split { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+
+<section id="loginView" class="panel login" hidden>
+  <h1>LeadHunter</h1>
+  <p class="help">Sign in with the account your Admin gave you.</p>
+  <form id="loginForm" class="stack">
+    <label>Username <input name="username" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Log in</button>
+    <p class="msg" id="loginMsg"></p>
+  </form>
+  <p class="help">No account? <a href="#" id="showRequest">Request access</a></p>
+</section>
+
+<section id="requestView" class="panel login" hidden>
+  <h1>Request access</h1>
+  <p class="help">Accounts are given out by the Admin. Send your details; once you are approved the Admin gives you a username and password.</p>
+  <form id="requestForm" class="stack">
+    <label>Your name <input name="name" required minlength="2" maxlength="60" autocomplete="name"></label>
+    <label>Phone <input name="phone" type="tel" required maxlength="25" autocomplete="tel"></label>
+    <label>Email (optional) <input name="email" type="email" maxlength="120" autocomplete="email"></label>
+    <label>Why do you want access? (optional) <textarea name="message" maxlength="500" rows="3"></textarea></label>
+    <label class="hp" aria-hidden="true">Website <input name="website" tabindex="-1" autocomplete="off"></label>
+    <button type="submit">Send request</button>
+    <p class="msg" id="requestMsg"></p>
+  </form>
+  <p class="help"><a href="#" id="showLoginLink">Back to log in</a></p>
+</section>
+
+<div id="appView" hidden>
+<header>
+  <h1>LeadHunter</h1><span>Google Maps lead finder</span>
+  <span class="who"><span id="whoName"></span><span class="badge no" id="whoRole"></span><button id="logoutBtn">Log out</button></span>
+</header>
+<nav class="tabs" id="tabs"></nav>
+<main>
+  <section class="cards" id="stats"></section>
+
+  <!-- My leads -->
+  <div data-view="mine" class="stack">
+    <section class="panel">
+      <h2>Call back today <small id="dueCount"></small></h2>
+      <table><thead><tr><th>Business</th><th>Phone</th><th>Due</th><th>Notes</th><th></th></tr></thead><tbody id="due"></tbody></table>
+    </section>
+    <section class="panel">
+      <h2>My leads <small id="mineCount"></small></h2>
+      <table>
+        <thead><tr><th>Business</th><th>Contact</th><th>Priority</th><th>Status</th><th>Notes</th><th>Actions</th></tr></thead>
+        <tbody id="mine"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <!-- Find leads -->
+  <section class="panel" data-view="pool">
+    <h2>Find leads <small>Claim a business to work it. Claimed leads move to My leads.</small></h2>
+    <div class="filters">
+      <select id="fJob" aria-label="Crawl"><option value="">All crawls</option></select>
+      <select id="fSite" aria-label="Website"><option value="">Any website</option><option value="no">No website</option><option value="yes">Has website</option></select>
+      <select id="fPriority" aria-label="Priority"><option value="">Any priority</option><option value="hot">Hot</option><option value="warm">Warm</option><option value="cold">Cold</option></select>
+      <select id="fAssigned" aria-label="Assigned" data-admin hidden><option value="pool">Unclaimed only</option><option value="">Everyone's</option></select>
+      <input id="fSearch" type="search" placeholder="Search name, email, phone…" aria-label="Search">
+      <span id="poolCount" class="help"></span>
+    </div>
+    <table style="margin-top:10px">
+      <thead><tr><th>Business</th><th>Website</th><th>Contact</th><th>Meta ads</th><th>Priority</th><th id="poolAssignedHead">Worked by</th><th></th></tr></thead>
+      <tbody id="pool"></tbody>
+    </table>
+  </section>
+
+  <!-- Crawls -->
+  <div data-view="crawls" class="stack">
+    <section class="panel">
+      <h2>New crawl</h2>
+      <form class="row" id="jobForm">
+        <input name="niche" placeholder="Niche, e.g. dentist" required maxlength="100" aria-label="Niche">
+        <input name="city" placeholder="City, e.g. Surat" required maxlength="100" aria-label="City">
+        <label>Max results <input name="limit" type="number" min="1" max="200" value="30" style="width:80px"></label>
+        <button type="submit">Start crawl</button>
+      </form>
+      <p class="msg" id="formMsg"></p>
+    </section>
+    <section class="panel">
+      <h2>Crawl jobs</h2>
+      <table>
+        <thead><tr><th>Search</th><th>Status</th><th>Progress</th><th>Started</th><th>By</th><th>Excel</th></tr></thead>
+        <tbody id="jobs"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <!-- Monitor (Admin) -->
+  <div data-view="monitor" class="stack">
+    <section class="panel">
+      <h2>Team activity</h2>
+      <div class="filters">
+        <label>From <input type="date" id="mFrom"></label>
+        <label>To <input type="date" id="mTo"></label>
+        <button class="ghost" id="mToday" type="button">Today</button>
+        <a class="btn" id="mExport" href="#">Export Excel</a>
+        <span class="msg" id="mMsg"></span>
+      </div>
+      <table style="margin-top:10px">
+        <thead><tr><th>Employee</th><th>Calls</th><th>Emails</th><th>Claimed</th><th>Interested</th><th>Won</th><th>Last active</th></tr></thead>
+        <tbody id="summary"></tbody>
+      </table>
+    </section>
+    <section class="panel">
+      <h2>Activity feed <small>newest first, up to 1000</small></h2>
+      <div class="filters">
+        <select id="mUser" aria-label="Employee"><option value="">Everyone</option></select>
+        <select id="mKind" aria-label="Action"><option value="">All actions</option></select>
+      </div>
+      <table style="margin-top:10px">
+        <thead><tr><th>Time</th><th>Employee</th><th>Action</th><th>Lead</th><th>Detail</th></tr></thead>
+        <tbody id="feed"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <!-- Team (Admin) -->
+  <div data-view="team" class="stack">
+    <section class="panel">
+      <h2>Access requests <small id="reqCount"></small></h2>
+      <div class="row"><select id="reqStatus" aria-label="Show"><option value="pending">Waiting</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All</option></select></div>
+      <table><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th>Message</th><th>Asked</th><th></th></tr></thead><tbody id="requests"></tbody></table>
+    </section>
+    <section class="panel">
+      <h2>Team</h2>
+      <table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody id="users"></tbody></table>
+    </section>
+    <section class="panel">
+      <h2>Add a team member</h2>
+      <form class="row" id="userForm">
+        <input name="display_name" placeholder="Full name" required maxlength="60" aria-label="Full name">
+        <input name="username" placeholder="Username" required pattern="[A-Za-z0-9._\-]{3,32}" title="3-32 letters, digits, dots, dashes or underscores" aria-label="Username">
+        <input name="password" type="password" placeholder="First password (8+ characters)" required minlength="8" autocomplete="new-password" aria-label="Password">
+        <select name="role" aria-label="Role"><option value="employee">Employee</option><option value="admin">Admin</option></select>
+        <button type="submit">Add</button>
+      </form>
+      <p class="msg" id="userMsg"></p>
+    </section>
+  </div>
+
+  <!-- Templates (Admin) -->
+  <section class="panel" data-view="templates">
+    <h2>Email templates</h2>
+    <div class="split">
+      <div><ul id="tplList"></ul><p><button class="ghost" id="tplNew" type="button">New template</button></p></div>
+      <form id="tplForm" class="stack">
+        <label>Name <input name="name" required maxlength="100"></label>
+        <label>Subject <input name="subject" required maxlength="200"></label>
+        <label>Body <textarea name="body" required maxlength="10000"></textarea></label>
+        <p class="help">Placeholders: <code>{business}</code> the business name, <code>{employee}</code> the sender's name,
+          <code>{why_website}</code> reasons they need a website, <code>{improvements}</code> fixes for their current site.
+          Both lists come out as "- " lines and are empty when there are none.</p>
+        <div><button type="submit">Save template</button> <span class="msg" id="tplMsg"></span></div>
+      </form>
+    </div>
+  </section>
+</main>
+</div>
+
+<dialog id="detail"><div class="body" id="detailBody"></div><div class="foot"><button class="ghost" onclick="detail.close()">Close</button></div></dialog>
+
+<dialog id="callDlg">
+  <form method="dialog" id="callForm">
+    <div class="body stack">
+      <h3 id="callTitle">How did the call go?</h3>
+      <label>Outcome
+        <select name="outcome" required>
+          <option value="interested">Interested</option><option value="not_interested">Not interested</option>
+          <option value="no_answer" selected>No answer</option><option value="busy">Busy</option>
+          <option value="wrong_number">Wrong number</option><option value="call_back">Call back later</option>
+        </select>
+      </label>
+      <label id="callDateWrap" hidden>Call back on <input type="date" name="follow_up_on"></label>
+      <label>Note <textarea name="note" maxlength="2000" style="min-height:90px" placeholder="What did they say?"></textarea></label>
+      <p class="msg" id="callMsg"></p>
+    </div>
+    <div class="foot"><button class="ghost" type="button" onclick="callDlg.close()">Skip</button><button id="callSave" value="save">Save call</button></div>
+  </form>
+</dialog>
+
+<dialog id="pwDlg">
+  <form method="dialog" id="pwForm">
+    <div class="body stack">
+      <h3>New password for <span id="pwName"></span></h3>
+      <label>New password <input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+      <label>Type it again <input name="again" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+      <p class="help">They are logged out everywhere as soon as you save. Give them the new password in person.</p>
+      <p class="msg" id="pwMsg"></p>
+    </div>
+    <div class="foot"><button class="ghost" type="button" onclick="pwDlg.close()">Cancel</button><button value="save">Save password</button></div>
+  </form>
+</dialog>
+
+<dialog id="approveDlg">
+  <form method="dialog" id="approveForm">
+    <div class="body stack">
+      <h3>Approve <span id="approveName"></span></h3>
+      <label>Full name <input name="display_name" required maxlength="60"></label>
+      <label>Username <input name="username" required pattern="[A-Za-z0-9._\-]{3,32}" title="3-32 letters, digits, dots, dashes or underscores"></label>
+      <label>First password <input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+      <label>Role <select name="role"><option value="employee">Employee (sales)</option><option value="admin">Admin</option></select></label>
+      <p class="help">Give them the username and password yourself, in person or by phone. They can then log in.</p>
+      <p class="msg" id="approveMsg"></p>
+    </div>
+    <div class="foot"><button class="ghost" type="button" onclick="approveDlg.close()">Cancel</button><button value="save">Create account</button></div>
+  </form>
+</dialog>
+
+<dialog id="mailDlg">
+  <form method="dialog" id="mailForm">
+    <div class="body stack">
+      <h3>Email <span id="mailTo"></span></h3>
+      <label>Template <select name="template" id="mailTpl"></select></label>
+      <label>Subject <input name="subject" required maxlength="300"></label>
+      <label>Message <textarea name="body" required maxlength="20000"></textarea></label>
+      <p class="help" id="mailFrom"></p>
+      <p class="msg" id="mailMsg"></p>
+    </div>
+    <div class="foot"><button class="ghost" type="button" onclick="mailDlg.close()">Cancel</button><button id="mailSend" value="send">Send email</button></div>
+  </form>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PHONE = { mobile: 'Private (mobile)', landline: 'Company (landline)', toll_free: 'Company (toll-free)', unknown: '' };
+const STATUSES = ['new', 'contacted', 'interested', 'won', 'lost'];
+const KINDS = ['login', 'logout', 'login_failed', 'crawl_requested', 'lead_claimed', 'lead_released', 'lead_reassigned', 'call_started',
+  'call_logged', 'email_sent', 'email_failed', 'status_changed', 'note_changed', 'excel_downloaded', 'user_created', 'user_disabled',
+  'user_enabled', 'password_reset', 'template_saved', 'access_requested', 'access_approved', 'access_rejected'];
+const OUTCOMES = { interested: 'Interested', not_interested: 'Not interested', no_answer: 'No answer', busy: 'Busy', wrong_number: 'Wrong number', call_back: 'Call back' };
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const human = s => cap(String(s).replaceAll('_', ' '));
+const today = () => new Date().toLocaleDateString('en-CA');
+const when = t => t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } }
+const list = items => items.length ? `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '<p>None</p>';
+// Only web links become hrefs, so a scraped value can never be a javascript: URL.
+const safeUrl = u => /^https?:\/\//i.test(String(u ?? '').trim()) ? String(u).trim() : '#';
+const telHref = p => 'tel:' + String(p).replace(/[^\d+]/g, '');
+
+let me = null, emailStatus = { configured: false }, templates = [], users = [];
+let leadsById = new Map(), view = 'mine', timer, hadActiveJob = false;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', ...opts });
+  if (res.status === 401 && path !== '/api/login' && path !== '/api/access-requests') { showLogin(); throw new Error('Please log in'); }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error || msg; } catch {}
+    throw new Error(msg);
+  }
+  return res.status === 204 ? null : res.json();
+}
+const post = (path, body) => api(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
+
+/* ---------- login ---------- */
+function showLogin() {
+  clearTimeout(timer);
+  me = null;
+  $('#appView').hidden = true;
+  $('#requestView').hidden = true;
+  $('#loginView').hidden = false;
+  $('#loginForm [name=username]').focus();
+}
+
+$('#showRequest').addEventListener('click', e => {
+  e.preventDefault();
+  $('#loginView').hidden = true;
+  $('#requestView').hidden = false;
+  $('#requestMsg').textContent = '';
+  $('#requestForm [name=name]').focus();
+});
+$('#showLoginLink').addEventListener('click', e => { e.preventDefault(); showLogin(); });
+$('#requestForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = new FormData(e.target), msg = $('#requestMsg');
+  msg.className = 'msg'; msg.textContent = '';
+  try {
+    await post('/api/access-requests', Object.fromEntries(f));
+    e.target.reset();
+    msg.textContent = 'Thanks! Your request was sent. The Admin will contact you with your login details once approved.';
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = new FormData(e.target), msg = $('#loginMsg');
+  msg.className = 'msg'; msg.textContent = '';
+  try {
+    await post('/api/login', { username: f.get('username'), password: f.get('password') });
+    e.target.reset();
+    await start();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+
+$('#logoutBtn').addEventListener('click', async () => { try { await post('/api/logout'); } catch {} showLogin(); });
+
+/* ---------- tabs ---------- */
+function buildTabs() {
+  const tabs = [['mine', 'My leads'], ['pool', 'Find leads'], ['crawls', 'Crawls']];
+  if (me.role === 'admin') tabs.push(['monitor', 'Monitor'], ['team', 'Team'], ['templates', 'Templates']);
+  $('#tabs').innerHTML = tabs.map(([id, label]) => `<button data-tab="${id}">${label}</button>`).join('');
+  $$('[data-admin]').forEach(el => el.hidden = me.role !== 'admin');
+}
+
+$('#tabs').addEventListener('click', e => { if (e.target.dataset.tab) show(e.target.dataset.tab); });
+
+function show(name) {
+  view = name;
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  $$('[data-view]').forEach(el => el.hidden = el.dataset.view !== name);
+  $('#stats').hidden = !['mine', 'pool'].includes(name);
+  loadView().catch(err => console.error(err));
+}
+
+async function loadView() {
+  if (view === 'mine') await loadMine();
+  if (view === 'pool') await loadPool();
+  if (view === 'crawls') await loadJobs();
+  if (view === 'monitor') await loadMonitor();
+  if (view === 'team') { await loadUsers(); await loadRequests(); }
+  if (view === 'templates') await loadTemplates();
+  if (['mine', 'pool'].includes(view)) await loadStats();
+}
+
+/* ---------- stats ---------- */
+async function loadStats() {
+  const s = await api('/api/stats');
+  const label = me.role === 'admin' ? 'All leads' : 'My leads';
+  const cards = [[label, s.total], ['No website', s.no_website], ['Need Meta ads', s.meta_needed], ['Hot', s.hot], ['Contacted', s.contacted], ['Won', s.won]];
+  $('#stats').innerHTML = cards.map(([k, v]) => `<div class="card"><b>${v}</b><small>${k}</small></div>`).join('');
+}
+
+/* ---------- shared lead bits ---------- */
+function remember(leads) { for (const l of leads) leadsById.set(l.id, l); return leads; }
+
+function contactCell(l) {
+  return `${l.phone ? `${esc(l.phone)}<small>${PHONE[l.phone_kind] || ''}</small>` : '<small>No phone</small>'}
+    ${l.email ? `${esc(l.email.address)}<small>${l.email.kind === 'work' ? 'Work email' : 'Gmail/Personal'}</small>` : ''}`;
+}
+
+function businessCell(l) {
+  return `<b>${esc(l.name)}</b><small>${esc(l.category || '')}${l.rating ? ` · ${l.rating}★ (${l.review_count ?? 0})` : ''}</small>`;
+}
+
+function actionButtons(l) {
+  const call = l.phone ? `<a class="btn" href="${esc(telHref(l.phone))}" data-call="${l.id}">Call</a>` : `<a class="btn off" title="No phone number">Call</a>`;
+  const why = !l.email ? 'This lead has no email' : !emailStatus.configured ? 'Email is not set up yet (ask the Admin)' : '';
+  const mail = `<button class="ghost" data-mail="${l.id}" ${why ? `disabled title="${why}"` : ''}>Email</button>`;
+  const wa = l.whatsapp_url ? `<a class="btn" href="${esc(safeUrl(l.whatsapp_url))}" target="_blank" rel="noopener">WhatsApp</a>` : '';
+  return `${call}${mail}${wa}<button class="ghost" data-detail="${l.id}">Details</button><button class="ghost" data-release="${l.id}">Release</button>`;
+}
+
+/* ---------- My leads ---------- */
+async function loadMine() {
+  const mine = remember(await api('/api/leads?mine=1'));
+  const t = today();
+  const due = mine.filter(l => l.follow_up_on && l.follow_up_on <= t);
+  $('#dueCount').textContent = due.length ? `${due.length} due` : '';
+  $('#due').innerHTML = due.length ? due.map(l => `<tr class="due">
+      <td>${businessCell(l)}</td><td>${esc(l.phone || '')}</td>
+      <td>${l.follow_up_on < t ? `<b>Overdue</b><small>${esc(l.follow_up_on)}</small>` : 'Today'}</td>
+      <td>${esc(l.notes)}</td>
+      <td class="actions">${l.phone ? `<a class="btn" href="${esc(telHref(l.phone))}" data-call="${l.id}">Call</a>` : ''}<button class="ghost" data-detail="${l.id}">Details</button></td>
+    </tr>`).join('') : '<tr><td colspan="5" class="empty">Nothing to call back today.</td></tr>';
+  $('#mineCount').textContent = `${mine.length} lead${mine.length === 1 ? '' : 's'}`;
+  $('#mine').innerHTML = mine.length ? mine.map(l => `<tr class="lead${due.includes(l) ? ' due' : ''}">
+      <td>${businessCell(l)}${l.website ? `<small><a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${esc(hostOf(l.website))}</a></small>` : '<small><span class="badge no">No website</span></small>'}</td>
+      <td>${contactCell(l)}</td>
+      <td><span class="badge ${l.priority}">${cap(l.priority)}</span></td>
+      <td><select data-id="${l.id}" class="status" aria-label="Status">${STATUSES.map(s => `<option value="${s}" ${s === l.status ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
+          ${l.follow_up_on ? `<small>Call back ${esc(l.follow_up_on)}</small>` : ''}</td>
+      <td class="notes"><input data-id="${l.id}" class="note" value="${esc(l.notes)}" placeholder="Add note…" maxlength="2000" aria-label="Notes"></td>
+      <td class="actions">${actionButtons(l)}</td>
+    </tr>`).join('') : '<tr><td colspan="6" class="empty">You have no leads yet. Claim some in Find leads.</td></tr>';
+}
+
+/* ---------- Find leads ---------- */
+async function loadPool() {
+  const p = new URLSearchParams();
+  for (const [key, el] of [['job_id', '#fJob'], ['has_website', '#fSite'], ['priority', '#fPriority'], ['q', '#fSearch']]) {
+    if ($(el).value.trim()) p.set(key, $(el).value.trim());
+  }
+  const admin = me.role === 'admin';
+  let leads = remember(await api('/api/leads?' + p));
+  if (!admin || $('#fAssigned').value === 'pool') leads = leads.filter(l => l.assigned_to == null);
+  $('#poolAssignedHead').hidden = !admin;
+  $('#poolCount').textContent = `${leads.length} lead${leads.length === 1 ? '' : 's'}`;
+  const team = users.filter(u => u.active);
+  $('#pool').innerHTML = leads.length ? leads.map(l => `<tr class="lead">
+      <td>${businessCell(l)}</td>
+      <td>${l.website ? `<a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">${esc(hostOf(l.website))}</a><small>${l.website_improvements.length} issues</small>`
+                      : '<span class="badge no">No website</span>'}</td>
+      <td>${contactCell(l)}</td>
+      <td><span class="badge ${l.meta.needed ? 'yes' : 'no'}">${l.meta.needed ? 'Needed' : 'No'}</span></td>
+      <td><span class="badge ${l.priority}">${cap(l.priority)}</span></td>
+      ${admin ? `<td><select data-assign="${l.id}" aria-label="Worked by"><option value="">Unclaimed</option>${team.map(u =>
+          `<option value="${u.id}" ${u.id === l.assigned_to ? 'selected' : ''}>${esc(u.display_name)}</option>`).join('')}</select></td>` : ''}
+      <td class="actions">${l.assigned_to == null ? `<button data-claim="${l.id}">Claim</button>` : ''}<button class="ghost" data-detail="${l.id}">Details</button></td>
+    </tr>`).join('') : `<tr><td colspan="7" class="empty">No unclaimed leads match. Start a crawl in the Crawls tab to find more.</td></tr>`;
+}
+
+for (const id of ['#fJob', '#fSite', '#fPriority', '#fAssigned']) $(id).addEventListener('change', loadPool);
+let searchTimer;
+$('#fSearch').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadPool, 300); });
+
+/* ---------- lead actions (both tables) ---------- */
+document.addEventListener('change', async e => {
+  const t = e.target;
+  try {
+    if (t.matches('select.status') || t.matches('input.note')) {
+      const body = t.matches('select.status') ? { status: t.value } : { notes: t.value };
+      await api(`/api/leads/${t.dataset.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+      loadStats();
+    } else if (t.dataset.assign) {
+      await post(`/api/leads/${t.dataset.assign}/assign`, { user_id: t.value ? Number(t.value) : null });
+      loadPool();
+    }
+  } catch (err) { alert('Could not save: ' + err.message); loadView(); }
+});
+
+document.addEventListener('click', async e => {
+  const t = e.target.closest('[data-claim],[data-release],[data-detail],[data-call],[data-mail]');
+  if (!t) return;
+  const d = t.dataset;
+  try {
+    if (d.claim) {
+      t.disabled = true;
+      await post(`/api/leads/${d.claim}/claim`);
+      t.closest('tr').remove();
+      loadStats();
+    } else if (d.release) {
+      if (!confirm('Put this lead back in the shared pool?')) return;
+      await post(`/api/leads/${d.release}/release`);
+      loadMine(); loadStats();
+    } else if (d.detail) {
+      showDetail(Number(d.detail));
+    } else if (d.call) {
+      // Let the phone app open via the tel: link, then ask how it went.
+      post(`/api/leads/${d.call}/call-started`).catch(err => console.error(err));
+      openCall(Number(d.call));
+    } else if (d.mail) {
+      openMail(Number(d.mail));
+    }
+  } catch (err) { alert(err.message); if (d.claim) loadPool(); }
+});
+
+async function showDetail(id) {
+  const l = leadsById.get(id);
+  if (!l) return;
+  $('#detailBody').innerHTML = `
+    <h3>${esc(l.name)}</h3>
+    <div>${esc(l.category || '')} · <span class="badge ${l.priority}">${cap(l.priority)}</span>${l.assigned_name ? ` · worked by ${esc(l.assigned_name)}` : ''}</div>
+    <p>${esc(l.address || '')}<br>${esc(l.phone || 'No phone')} ${l.phone ? `(${PHONE[l.phone_kind]})` : ''}<br>
+       ${l.email ? `${esc(l.email.address)} (${l.email.kind === 'work' ? 'Work' : 'Gmail/Personal'})<br>` : ''}
+       <a href="${esc(safeUrl(l.maps_url))}" target="_blank" rel="noopener">Open in Google Maps</a>
+       ${l.website ? ` · <a href="${esc(safeUrl(l.website))}" target="_blank" rel="noopener">Website</a>` : ''}</p>
+    ${l.website ? `<h4>Website improvements</h4>${list(l.website_improvements)}` : `<h4>Why they need a website</h4>${list(l.website_needed_reasons)}`}
+    <h4>Meta marketing: ${l.meta.needed ? 'needed' : 'not needed'}</h4>${list(l.meta.reasons)}
+    <h4>Timeline</h4><div id="timeline" class="help">Loading…</div>`;
+  $('#detail').showModal();
+  const box = $('#timeline');
+  if (l.assigned_to !== me.id && me.role !== 'admin') { box.textContent = 'Claim this lead to see and add to its history.'; return; }
+  try {
+    const items = await api(`/api/leads/${id}/timeline`);
+    box.className = '';
+    box.innerHTML = items.length ? `<ul class="timeline">${items.map(a => `<li><time>${when(a.created_at)}</time><b>${esc(a.username || '?')}</b>
+      ${esc(human(a.kind))}${a.detail ? `: ${esc(a.detail)}` : ''}</li>`).join('')}</ul>` : 'Nothing yet.';
+  } catch (err) { box.textContent = err.message; }
+}
+
+/* ---------- calls ---------- */
+let callLead = null;
+function openCall(id) {
+  callLead = id;
+  const f = $('#callForm');
+  f.reset();
+  f.follow_up_on.min = today();
+  $('#callDateWrap').hidden = true;
+  $('#callMsg').textContent = '';
+  $('#callTitle').textContent = `How did the call with ${leadsById.get(id)?.name || 'them'} go?`;
+  setTimeout(() => $('#callDlg').showModal(), 300);
+}
+$('#callForm').outcome.addEventListener('change', e => {
+  const cb = e.target.value === 'call_back';
+  $('#callDateWrap').hidden = !cb;
+  $('#callForm').follow_up_on.required = cb;
+});
+$('#callForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'save') return;
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await post(`/api/leads/${callLead}/calls`, { outcome: f.outcome.value, note: f.note.value, follow_up_on: f.follow_up_on.value || null });
+    $('#callDlg').close();
+    loadView();
+  } catch (err) { $('#callMsg').className = 'msg err'; $('#callMsg').textContent = err.message; }
+});
+
+/* ---------- email ---------- */
+let mailLead = null;
+async function openMail(id) {
+  mailLead = id;
+  const l = leadsById.get(id), f = $('#mailForm');
+  f.reset();
+  $('#mailTo').textContent = `${l.name} <${l.email.address}>`;
+  $('#mailFrom').textContent = `Sent from ${emailStatus.from}. Replies go to that mailbox.`;
+  $('#mailMsg').textContent = '';
+  templates = await api('/api/templates');
+  $('#mailTpl').innerHTML = templates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  await fillPreview();
+  $('#mailDlg').showModal();
+}
+async function fillPreview() {
+  const f = $('#mailForm');
+  if (!f.template.value) return;
+  const p = await api(`/api/leads/${mailLead}/email-preview?template_id=${f.template.value}`);
+  f.subject.value = p.subject;
+  f.body.value = p.body;
+}
+$('#mailTpl').addEventListener('change', () => fillPreview().catch(err => { $('#mailMsg').textContent = err.message; }));
+$('#mailForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'send') return;
+  e.preventDefault();
+  const f = e.target, btn = $('#mailSend'), msg = $('#mailMsg');
+  btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Sending…';
+  try {
+    await post(`/api/leads/${mailLead}/email`, { subject: f.subject.value, body: f.body.value });
+    $('#mailDlg').close();
+    loadView();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+  finally { btn.disabled = false; }
+});
+
+/* ---------- crawls ---------- */
+async function loadJobs() {
+  const jobs = await api('/api/jobs');
+  $('#jobs').innerHTML = jobs.length ? jobs.map(j => {
+    const pct = j.found ? Math.round(100 * j.processed / j.found) : 0;
+    const progress = j.status === 'running' && !j.found ? 'Searching Maps…' : `${j.processed} / ${j.found}`;
+    const mayDownload = me.role === 'admin' || j.requested_by === me.id;
+    const excel = j.excel_path && mayDownload ? `<a href="/api/jobs/${encodeURIComponent(j.id)}/excel">Download</a>` : '';
+    return `<tr><td><b>${esc(j.niche)}</b> in ${esc(j.city)}<small>max ${j.limit}</small></td>
+      <td><span class="badge st-${esc(j.status)}">${cap(j.status)}</span>${j.error ? `<div class="err-text">${esc(j.error)}</div>` : ''}</td>
+      <td>${progress}<div class="bar"><i style="width:${pct}%"></i></div></td>
+      <td>${when(j.created_at)}</td><td>${esc(j.requested_by_name || '—')}</td><td>${excel}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="empty">No crawls yet. Start one above.</td></tr>';
+
+  const sel = $('#fJob'), current = sel.value;
+  sel.innerHTML = '<option value="">All crawls</option>' +
+    jobs.map(j => `<option value="${esc(j.id)}">${esc(j.niche)} in ${esc(j.city)} (${new Date(j.created_at).toLocaleDateString()})</option>`).join('');
+  sel.value = current;
+  return jobs.some(j => j.status === 'queued' || j.status === 'running');
+}
+
+$('#jobForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = new FormData(e.target), msg = $('#formMsg'), btn = e.target.querySelector('button');
+  btn.disabled = true;
+  try {
+    const job = await post('/api/jobs', { niche: f.get('niche'), city: f.get('city'), limit: Number(f.get('limit')) });
+    msg.className = 'msg'; msg.textContent = `Started: ${job.niche} in ${job.city}. New leads appear in Find leads.`;
+    e.target.reset();
+    refresh();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+  finally { btn.disabled = false; }
+});
+
+/* ---------- monitor ---------- */
+function monitorParams(extra = {}) {
+  const p = new URLSearchParams({ from: $('#mFrom').value || today(), to: $('#mTo').value || today(), ...extra });
+  for (const [k, v] of [...p]) if (!v) p.delete(k);
+  return p;
+}
+async function loadMonitor() {
+  if (!users.length) users = await api('/api/users');
+  const sel = $('#mUser'), cur = sel.value;
+  sel.innerHTML = '<option value="">Everyone</option>' + users.map(u => `<option value="${u.id}">${esc(u.display_name)}</option>`).join('');
+  sel.value = cur;
+  $('#mExport').href = '/api/monitor/export?' + monitorParams({ user_id: $('#mUser').value });
+  $('#mMsg').className = 'msg'; $('#mMsg').textContent = '';
+  try {
+    const rows = await api('/api/monitor/summary?' + monitorParams());
+    $('#summary').innerHTML = rows.map(r => {
+      const outcomes = Object.entries(r.calls_by_outcome).map(([k, v]) => `${OUTCOMES[k] || human(k)} ${v}`).join(' · ');
+      return `<tr><td><b>${esc(r.user.display_name)}</b><small>${esc(r.user.username)} · ${r.user.role}</small></td>
+        <td class="num"><b>${r.calls}</b><small>${esc(outcomes)}</small></td>
+        <td class="num">${r.emails_sent}${r.emails_failed ? `<small class="err-text">${r.emails_failed} failed</small>` : ''}</td>
+        <td class="num">${r.claimed}</td><td class="num">${r.interested}</td><td class="num">${r.won}</td>
+        <td>${r.last_active ? when(r.last_active) : '<small>Never</small>'}</td></tr>`;
+    }).join('') || '<tr><td colspan="7" class="empty">No active team members.</td></tr>';
+    const feed = await api('/api/monitor/activity?' + monitorParams({ user_id: $('#mUser').value, kind: $('#mKind').value }));
+    $('#feed').innerHTML = feed.length ? feed.map(a => `<tr><td>${when(a.created_at)}</td><td>${esc(a.username || '—')}</td>
+      <td>${esc(human(a.kind))}</td><td>${esc(a.lead_name || '')}</td><td>${esc(a.detail)}</td></tr>`).join('')
+      : '<tr><td colspan="5" class="empty">No activity in this range.</td></tr>';
+  } catch (err) { $('#mMsg').className = 'msg err'; $('#mMsg').textContent = err.message; }
+}
+$('#mKind').innerHTML += KINDS.map(k => `<option value="${k}">${human(k)}</option>`).join('');
+for (const id of ['#mFrom', '#mTo', '#mUser', '#mKind']) $(id).addEventListener('change', loadMonitor);
+$('#mToday').addEventListener('click', () => { $('#mFrom').value = $('#mTo').value = today(); loadMonitor(); });
+
+/* ---------- team ---------- */
+async function loadUsers() {
+  users = await api('/api/users');
+  $('#users').innerHTML = users.map(u => `<tr>
+      <td><b>${esc(u.display_name)}</b></td><td>${esc(u.username)}</td><td>${cap(u.role)}</td>
+      <td><span class="badge ${u.active ? 'yes' : 'no'}">${u.active ? 'Active' : 'Disabled'}</span></td>
+      <td class="actions">${u.id === me.id ? '<small>You</small>' : `<button class="ghost" data-active="${u.id}" data-to="${!u.active}">${u.active ? 'Disable' : 'Enable'}</button>`}
+        <button class="ghost" data-reset="${u.id}">Reset password</button></td></tr>`).join('');
+}
+$('#users').addEventListener('click', async e => {
+  const d = e.target.dataset;
+  try {
+    if (d.active) {
+      const enable = d.to === 'true';
+      if (!enable && !confirm('Disable this account? They are logged out at once and can no longer sign in.')) return;
+      await api(`/api/users/${d.active}`, { method: 'PATCH', body: JSON.stringify({ active: enable }) });
+    } else if (d.reset) {
+      openReset(Number(d.reset));
+      return;
+    } else return;
+    loadUsers();
+  } catch (err) { alert(err.message); }
+});
+let resetUser = null;
+function openReset(id) {
+  resetUser = id;
+  const f = $('#pwForm');
+  f.reset();
+  $('#pwName').textContent = users.find(u => u.id === id)?.display_name || '';
+  $('#pwMsg').className = 'msg'; $('#pwMsg').textContent = '';
+  $('#pwDlg').showModal();
+  f.password.focus();
+}
+$('#pwForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'save') return;
+  e.preventDefault();
+  const f = e.target, msg = $('#pwMsg');
+  if (f.password.value !== f.again.value) { msg.className = 'msg err'; msg.textContent = "The two passwords don't match"; return; }
+  try {
+    await api(`/api/users/${resetUser}`, { method: 'PATCH', body: JSON.stringify({ password: f.password.value }) });
+    f.reset();
+    $('#pwDlg').close();
+    loadUsers();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+// Never leave a typed password sitting in a closed dialog.
+$('#pwDlg').addEventListener('close', () => $('#pwForm').reset());
+$('#userForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = new FormData(e.target), msg = $('#userMsg');
+  try {
+    const u = await post('/api/users', Object.fromEntries(f));
+    msg.className = 'msg'; msg.textContent = `Added ${u.display_name}. They can log in as "${u.username}".`;
+    e.target.reset();
+    loadUsers();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+
+/* ---------- access requests ---------- */
+let requests = [], approving = null;
+async function loadRequests() {
+  const status = $('#reqStatus').value;
+  requests = await api(`/api/access-requests?status=${encodeURIComponent(status)}`);
+  $('#reqCount').textContent = status === 'pending' && requests.length ? `(${requests.length} waiting)` : '';
+  $('#requests').innerHTML = requests.map(r => `<tr>
+      <td><b>${esc(r.name)}</b></td><td><a href="${esc(telHref(r.phone))}">${esc(r.phone)}</a></td><td>${esc(r.email)}</td>
+      <td>${esc(r.message)}</td><td>${esc(when(r.created_at))}</td>
+      <td class="actions">${r.status === 'pending'
+        ? `<button data-approve="${r.id}">Approve</button> <button class="ghost" data-reject="${r.id}">Reject</button>`
+        : `<span class="badge ${r.status === 'approved' ? 'yes' : 'no'}">${cap(r.status)}</span>`}</td></tr>`).join('')
+    || '<tr><td colspan="6" class="empty">No requests.</td></tr>';
+}
+$('#reqStatus').addEventListener('change', loadRequests);
+const suggestUsername = name => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 32);
+$('#requests').addEventListener('click', async e => {
+  const d = e.target.dataset;
+  if (d.approve) {
+    approving = requests.find(r => r.id === Number(d.approve));
+    const f = $('#approveForm');
+    f.reset();
+    $('#approveName').textContent = approving.name;
+    f.display_name.value = approving.name;
+    f.username.value = suggestUsername(approving.name);
+    $('#approveMsg').className = 'msg'; $('#approveMsg').textContent = '';
+    $('#approveDlg').showModal();
+    f.password.focus();
+  } else if (d.reject) {
+    if (!confirm('Reject this request? They will not get an account.')) return;
+    try { await post(`/api/access-requests/${d.reject}/reject`); loadRequests(); } catch (err) { alert(err.message); }
+  }
+});
+$('#approveForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'save') return;
+  e.preventDefault();
+  const f = e.target, msg = $('#approveMsg');
+  try {
+    const u = await post(`/api/access-requests/${approving.id}/approve`, Object.fromEntries(new FormData(f)));
+    f.reset();
+    $('#approveDlg').close();
+    alert(`Account created. ${u.display_name} can now log in as "${u.username}" with the password you chose.`);
+    loadUsers(); loadRequests();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+$('#approveDlg').addEventListener('close', () => $('#approveForm').reset());
+
+/* ---------- templates ---------- */
+let tplId = null;
+async function loadTemplates() {
+  templates = await api('/api/templates');
+  if (tplId == null && templates.length) tplId = templates[0].id;
+  $('#tplList').innerHTML = templates.map(t => `<li><button class="${t.id === tplId ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button></li>`).join('');
+  const t = templates.find(t => t.id === tplId), f = $('#tplForm');
+  f.name.value = t?.name || ''; f.subject.value = t?.subject || ''; f.body.value = t?.body || '';
+}
+$('#tplList').addEventListener('click', e => { if (e.target.dataset.tpl) { tplId = Number(e.target.dataset.tpl); $('#tplMsg').textContent = ''; loadTemplates(); } });
+$('#tplNew').addEventListener('click', () => {
+  tplId = null;
+  $$('#tplList button').forEach(b => b.classList.remove('on'));
+  $('#tplForm').reset();
+  $('#tplForm').name.focus();
+});
+$('#tplForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, body = JSON.stringify({ name: f.name.value, subject: f.subject.value, body: f.body.value }), msg = $('#tplMsg');
+  try {
+    const saved = tplId == null ? await api('/api/templates', { method: 'POST', body }) : await api(`/api/templates/${tplId}`, { method: 'PUT', body });
+    tplId = saved.id;
+    msg.className = 'msg'; msg.textContent = 'Saved.';
+    loadTemplates();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+
+/* ---------- start + polling ---------- */
+async function refresh() {
+  clearTimeout(timer);
+  if (!me) return;
+  let active = false;
+  try {
+    active = await loadJobs();
+    if (view === 'pool' && (active || hadActiveJob)) await loadPool();
+  } catch (err) { console.error(err); }
+  hadActiveJob = active;
+  timer = setTimeout(refresh, active ? 3000 : 20000);
+}
+
+async function start() {
+  me = await api('/api/me');
+  emailStatus = await api('/api/email-status');
+  if (me.role === 'admin') users = await api('/api/users');
+  $('#whoName').textContent = me.display_name;
+  $('#whoRole').textContent = cap(me.role);
+  $('#mFrom').value = $('#mTo').value = today();
+  $('#loginView').hidden = true;
+  $('#requestView').hidden = true;
+  $('#appView').hidden = false;
+  buildTabs();
+  show('mine');
+  refresh();
+}
+
+start().catch(() => showLogin());
+</script>
+</body>
+</html>
